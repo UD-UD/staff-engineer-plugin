@@ -347,7 +347,10 @@ is_branch_merged() {
 # The plan file for a branch, or nothing. The documented name is
 # docs/plan/<branch>.md, but a branch carries characters a filename should not
 # — Claude Code's own worktrees produce a `+` — so try the exact name, then
-# the flattened one, then "there is exactly one plan here".
+# the flattened one. Only a plan named for the branch is its plan: guessing
+# "the one plan file here is ours" hands a fresh branch whatever leftover plan
+# its base carries, and since finished plans are filed into the archive, a
+# lone leftover on main is the usual case.
 # The pr step files a plan into docs/plan/archive/ in the branch's last
 # commit, so a merged branch's plan is usually found there.
 plan_file_named() { # checkout-path branch -> path named for THIS branch, or nothing
@@ -360,22 +363,8 @@ plan_file_named() { # checkout-path branch -> path named for THIS branch, or not
   return 0
 }
 
-# For display, a lone plan file is this worktree's plan whatever it is called.
-# That guess is fine for a progress column and unsafe for a gate: a branch cut
-# from a base that already carries someone else's finished plan would inherit
-# it, so plan_complete deliberately does not use this.
-plan_file() { # checkout-path branch -> path, or nothing
-  local f cand
-  f=$(plan_file_named "$1" "$2")
-  [ -n "$f" ] && { printf '%s' "$f"; return 0; }
-  cand=$(/bin/ls "$1/docs/plan" 2>/dev/null | grep '\.md$' | grep -vi '^readme')
-  [ "$(printf '%s\n' "$cand" | grep -c .)" = "1" ] && printf '%s' "$1/docs/plan/$cand"
-  return 0
-}
-
 # A finished checklist: no open items, and at least one ticked. The "at least
 # one" stops a plan carrying no checklist at all from reading as complete.
-# Only a plan named for this branch counts — see plan_file.
 plan_complete() { # checkout-path branch
   local f
   f=$(plan_file_named "$1" "$2")
@@ -744,7 +733,7 @@ except Exception:
     # --- plan TODO progress ---
     todo="-" next="-" todocolor="$C_DIM" open_n=0
     if [ "$b" != "$base" ] && [ "$b" != "(detached)" ]; then
-      plan=$(plan_file "$p" "$b")
+      plan=$(plan_file_named "$p" "$b")
       if [ -n "$plan" ]; then
         done_n=$(grep -cE '^[[:space:]]*- \[x\]' "$plan")
         open_n=$(grep -cE '^[[:space:]]*- \[ \]' "$plan")

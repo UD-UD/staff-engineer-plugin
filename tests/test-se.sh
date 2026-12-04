@@ -281,6 +281,29 @@ git -C "$main" worktree remove "$plusfeat2"
 git -C "$main" branch -D "feat+plus2" >/dev/null 2>&1
 rm -rf "$planhome"
 
+# A branch with no plan of its own, cut from a base whose docs/plan/ holds one
+# leftover plan, must not take that plan as its own. Filing finished plans
+# into docs/plan/archive/ makes a lone leftover the normal case, and a cloud
+# session on a fresh branch read its open step as its own next step.
+inhrepo="$tmpdir/inherit"
+git init -q -b main "$inhrepo"
+git -C "$inhrepo" config user.email test@example.com
+git -C "$inhrepo" config user.name Test
+mkdir -p "$inhrepo/docs/plan"
+printf '# plan\n\n## TODO\n- [x] 1. done\n- [ ] 2. tear down old-feature\n- [ ] 3. other\n' \
+  > "$inhrepo/docs/plan/worktree-old-feature.md"
+git -C "$inhrepo" add -A
+git -C "$inhrepo" commit -q -m init
+git -C "$inhrepo" worktree add -q -b new-work "$inhrepo/.claude/worktrees/new-work" main
+inhhome=$(mktemp -d)
+out=$(cd "$inhrepo" && HOME="$inhhome" SE_COLOR=never SE_NO_PROMPT=1 "$se" 2>&1)
+assert_not_contains "a leftover plan on base is not a new branch's next step" \
+  "$out" "tear down old-feature"
+assert_not_contains "nor is its progress counted for the new branch" "$out" "1/3"
+assert_contains "the new branch is told it has no plan" \
+  "$out" "new-work — no plan file"
+rm -rf "$inhhome"
+
 # =================================================================== help ==
 out=$(cd "$main" && "$se" help)
 rc=$?
