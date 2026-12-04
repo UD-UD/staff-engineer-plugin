@@ -333,6 +333,8 @@ PRINCIPLES.md change (it is at 6,244 of 6,400 bytes).
 - Trimming the 12 skill descriptions (~3.1 KB, also loaded at start, under Claude Code's own
   cap) — a follow-up if wanted.
 - A release or version bump — done on its own release branch, as for 0.3.0 and 0.3.1.
+  (Overridden by the owner, 2026-12-04: "make it ready for release with versions and tags";
+  0.4.0 is released from this branch.)
 - Adding the marketplace to the owner's claude.ai account, or starting a cloud session: owner
   actions. fancy-chat's own cloud-sessions branch is untouched.
 
@@ -410,9 +412,12 @@ Wave 0
       (seen failing on `stat` first); CI matrix names both OSes
       — Linux proof, 2026-12-04: a real Claude cloud session (Linux, GNU bash 5.2.21, node
         22) ran the suite at `0dd6c65`: 455/0 with `CLAUDE_CODE_REMOTE` cleared. The 14 short
-        of macOS are the pty picker checks, which skip there; `run.sh` now shows skips. With
-        the flag inherited it was 42 red, so the tests now clear it themselves. The CI matrix
-        still runs on the first PR.
+        of macOS are the pty picker checks, which skipped because their probe used BSD
+        `script` syntax that util-linux rejects. They now use `-c` where it exists, against
+        this item's own rule ("never by skipping it on Linux"), and `run.sh` shows skips. With
+        the flag inherited it was 42 red, so the tests now clear it, plus `SE_CODEX` and
+        `GIT_AUTHOR_*`/`GIT_COMMITTER_*`, all of which the README tells the owner to set. The
+        CI run on the PR is the first Linux run of those 14.
       — done: `stat` GNU-first + session-age test; nudge quiet in cloud (red on the old
         script, green on the new); manifest check 10 (plugin paths via
         `${CLAUDE_PLUGIN_ROOT}`, fixture reports exactly 3); CI matrix. macOS 303/0.

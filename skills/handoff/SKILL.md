@@ -17,8 +17,9 @@ Back at the desk after a cloud session, go straight to step 5.
 
 ### 1. Find the plan
 
-`docs/plan/<branch>.md` (the name the `plan` skill gives it). If there is no
-plan, stop and offer `/se:plan`: without one the other side starts blind, and
+`docs/plan/<branch>.md` (the name the `plan` skill gives it), or
+`docs/plan/archive/<branch>.md` once a PR has filed it; the note goes in
+whichever exists. If there is no plan, stop and offer `/se:plan`: without one the other side starts blind, and
 `se handoff` refuses.
 
 ### 2. Write the Handoff note
@@ -92,7 +93,8 @@ from its **Next**. If it refuses:
   tear one down; both happen at the desk.
 - No AI attribution in commits, as everywhere. If `se handoff` warns that
   commits are authored as Claude, tell the user; the fix is the environment
-  variables above. Don't re-author the commits on a guess.
+  variables under "One-time setup" below. Don't re-author the commits on a
+  guess.
 - If the checkout has no `origin`, add the repo's GitHub URL as `origin` and
   fetch the branch. (Seen live: a cloud checkout arrived without one.)
 

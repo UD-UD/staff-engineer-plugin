@@ -3,10 +3,12 @@
 # repo (+ one linked worktree) under mktemp, drives `se` against it, and
 # tears the fixture down again. Never modifies scripts/se; only ever runs it.
 set -u
-# Run inside a Claude cloud session, the suite would inherit its
-# CLAUDE_CODE_REMOTE=true and every local-mode case would take the cloud path.
-# Cases that need the cloud set it themselves.
-unset CLAUDE_CODE_REMOTE
+# The suite must not inherit what the README tells the owner to set: a cloud
+# session's CLAUDE_CODE_REMOTE=true sends every local-mode case down the cloud
+# path, SE_CODEX=off silences the codex cases, and GIT_AUTHOR_*/GIT_COMMITTER_*
+# override the fixtures' own commit identities. Cases that need one set it.
+unset CLAUDE_CODE_REMOTE SE_CODEX \
+  GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
@@ -834,8 +836,17 @@ run_picker() { # $1 = stdin to feed the pty
   # SE_COLOR=never: this test drives the interactive picker over a real pty
   # (so [ -t 1 ] is true and auto-color would kick in) but only cares about
   # the plain text — color itself is covered separately below.
-  { printf '%s' "$1"; sleep 0.5; } | script -q /dev/null sh -c "cd '$pickrepo' || exit 1; PATH='$fakebin:'\"\$PATH\" HOME='$pickhome' SE_COLOR=never '$se'; echo \$? > '$pick_rcfile'" 2>&1
+  { printf '%s' "$1"; sleep 0.5; } | pty_run "cd '$pickrepo' || exit 1; PATH='$fakebin:'\"\$PATH\" HOME='$pickhome' SE_COLOR=never '$se'; echo \$? > '$pick_rcfile'" 2>&1
 }
+
+# `script` gives the picker a real pty. BSD's (macOS) takes the command after
+# the output file; util-linux's (Ubuntu, the cloud's OS) takes it with -c and
+# rejects the BSD form, which used to make this section skip on Linux.
+if script -q -c true /dev/null >/dev/null 2>&1; then
+  pty_run() { script -q -c "$1" /dev/null; }
+else
+  pty_run() { script -q /dev/null sh -c "$1"; }
+fi
 
 # A real resume_launch call always logs args exactly "" (bare `claude`) or
 # "--resume <id>" — distinct from the harmless `claude agents --json` probe
@@ -844,7 +855,7 @@ launched() { grep -qE '^args:(--resume [^ ]+)?$' "$fakelog"; }
 
 have_pty=0
 if command -v script >/dev/null 2>&1; then
-  ptytest=$(script -q /dev/null sh -c '[ -t 0 ] && [ -t 1 ] && echo PTY_OK' 2>/dev/null)
+  ptytest=$(pty_run '[ -t 0 ] && [ -t 1 ] && echo PTY_OK' 2>/dev/null)
   case "$ptytest" in *PTY_OK*) have_pty=1 ;; esac
 fi
 
