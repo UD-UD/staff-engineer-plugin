@@ -6,6 +6,17 @@ release first.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-05
+
+### Fixed
+
+- The status board no longer shows another branch's plan as yours. A branch
+  without a plan of its own took the one plan file left in `docs/plan/` as
+  its own. Since 0.4.0 files finished plans away, that leftover is usually
+  on `main`, so every new branch, including a cloud session's, showed its
+  progress and next step. A branch without its own plan now gets the
+  board's "no plan file" line.
+
 ## [0.4.0] - 2026-12-04
 
 ### Added
