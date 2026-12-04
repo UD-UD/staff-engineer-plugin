@@ -6,6 +6,8 @@ release first.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
 ### Added
 
 - Leaving your desk: `/se:handoff`, `se handoff` and `se pickup` move a
