@@ -5,7 +5,7 @@
 # ~/.claude/projects session transcripts), so it is correct after a reboot.
 # Live claude processes are an optional overlay, never the source of truth.
 #
-# usage: se [status|env|baseline|teardown <name>|debt|context|plans|codex|help]
+# usage: se [status|env|baseline|teardown <name>|debt|context|plans|handoff|pickup|codex|help]
 #
 #   SE_COLOR=auto|always|never
 #                     color the output; auto (default) colors only when
@@ -51,6 +51,19 @@
 #                     finished plan whose branch merged or is gone (the next
 #                     PR moves it to docs/plan/archive/), `ask` for one left
 #                     with open items (the owner decides). Moves nothing.
+#   handoff           hand this branch to a Claude cloud session (or, inside
+#                     one, back to the desk). A cloud session clones only what
+#                     is pushed and none of the conversation, so this refuses
+#                     on the base branch, with uncommitted work, without a
+#                     plan or an origin remote, or unless the plan's last
+#                     Handoff note is from today and points the right way
+#                     (`### Handoff → cloud, <date>`; `→ local` in the cloud).
+#                     Then it pushes, never forced, and prints the
+#                     `claude --cloud` command and the claude.ai route — or,
+#                     in the cloud, `se pickup`.
+#   pickup            back at the desk: fetch the branch, fast-forward to the
+#                     cloud's commits, print its last Handoff note. Refuses
+#                     uncommitted work and diverged histories, moving nothing.
 #   codex             is the Codex CLI usable? Prints `codex: ready (<version>)`
 #                     and exits 0; `codex: not installed` or `codex: installed
 #                     but not logged in — run codex login` and exits 1. Needs
@@ -62,7 +75,7 @@
 set -u
 
 case "${1:-status}" in
-  status|env|baseline|teardown|debt|context|plans|codex) ;;
+  status|env|baseline|teardown|debt|context|plans|handoff|pickup|codex) ;;
   help|-h|--help)
     # From line 2 to the first line that is not a comment, minus that line —
     # the usage block defines its own end, so editing it never silently
@@ -739,6 +752,10 @@ except Exception:
         if [ "$done_n" -eq "$((done_n + open_n))" ]; then todocolor="$C_GREEN"; else todocolor="$C_YELLOW"; fi
         next=$(grep -m1 -E '^[[:space:]]*- \[ \]' "$plan" | sed -E 's/^[[:space:]]*- \[ \] *//')
         [ -n "$next" ] || next="all done"
+        hand=$(last_handoff "$plan")
+        if [ "$(handoff_dir "$hand")" = "cloud" ]; then
+          anomalies+=("$b — handed to the cloud $(handoff_date "$hand") → \`se pickup\` when back")
+        fi
       else
         anomalies+=("$b — no plan file in docs/plan/ → start one with /se:plan")
       fi
@@ -1329,6 +1346,151 @@ cmd_debt() {
   exit 0
 }
 
+# --- handoff: the plan file carries the work between machines --------------
+# A cloud session clones the pushed branch and none of the conversation, so a
+# note in the plan stands in for it: `### Handoff → cloud, <date>` when the
+# work leaves the desk, `### Handoff → local, <date>` when it comes back.
+last_handoff() { # plan -> its last Handoff heading, or nothing
+  grep -E '^### Handoff (→|->) (cloud|local)' "$1" 2>/dev/null | tail -1
+}
+handoff_dir() { # heading -> cloud / local: the word right after the arrow, nothing else
+  printf '%s' "$1" | sed -E -n 's/^### Handoff (→|->) (cloud|local)([^A-Za-z].*)?$/\2/p'
+}
+handoff_date() { # heading -> YYYY-MM-DD
+  printf '%s' "$1" | sed -E -n 's/.*, *([0-9]{4}-[0-9]{2}-[0-9]{2}).*/\1/p'
+}
+handoff_note() { # plan -> its last Handoff note, up to the next heading
+  awk '/^### Handoff (→|->) / { n = NR } { line[NR] = $0 }
+    END { if (!n) exit; print line[n]
+          for (i = n + 1; i <= NR; i++) { if (line[i] ~ /^#/) break; print line[i] } }' "$1"
+}
+
+handoff_refuse() { # verb message [detail lines]
+  printf '%sse %s: %s%s\n' "$C_RED" "$1" "$2" "$C_RESET" >&2
+  [ -z "${3:-}" ] || printf '%s\n' "$3" | sed 's/^/  /' >&2
+  exit 1
+}
+
+# What both directions need before anything moves: a branch of its own with a
+# plan, nothing uncommitted, and an origin to carry it. Sets branch and plan.
+handoff_preflight() { # verb
+  local dirty
+  branch=$(git -C "$root" symbolic-ref --short -q HEAD) ||
+    handoff_refuse "$1" "detached HEAD — check out the branch the work is on"
+  [ "$branch" != "$base" ] ||
+    handoff_refuse "$1" "you are on $base — hand off the feature branch the work is on"
+  plan=$(plan_file_named "$root" "$branch")
+  [ -n "$plan" ] ||
+    handoff_refuse "$1" "no plan for $branch in docs/plan/ — the plan carries the work between machines (/se:plan)"
+  dirty=$(git -C "$root" status --porcelain --untracked-files=all)
+  if [ -n "$dirty" ]; then
+    if [ "$1" = "handoff" ]; then
+      handoff_refuse "$1" "uncommitted work — the cloud only gets what is pushed; commit it first:" "$dirty"
+    fi
+    handoff_refuse "$1" "uncommitted work here — commit it first, so nothing mixes with the cloud's:" "$dirty"
+  fi
+  git -C "$root" remote get-url origin >/dev/null 2>&1 ||
+    handoff_refuse "$1" "no origin remote — the cloud clones the branch from origin (GitHub)"
+}
+
+# Cloud commits carry a Claude-Session: trailer (and the usual attribution)
+# unless the project settings switch all three off. The cloud reads the
+# COMMITTED file: a copy on disk that a global ignore keeps out of git counts
+# for nothing there, so read HEAD's.
+attribution_off() {
+  git -C "$root" show HEAD:.claude/settings.json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    a = json.load(sys.stdin).get("attribution")
+except Exception:
+    sys.exit(1)
+ok = isinstance(a, dict) and a.get("commit") == "" and a.get("pr") == "" and a.get("sessionUrl") is False
+sys.exit(0 if ok else 1)
+'
+}
+
+cmd_handoff() {
+  local branch plan want today hand rel short url repo prompt pushed
+  handoff_preflight handoff
+  today=$(date +%F)
+  if [ "${CLAUDE_CODE_REMOTE:-}" = "true" ]; then want=local; else want=cloud; fi
+  hand=$(last_handoff "$plan")
+  if [ "$(handoff_dir "$hand")" != "$want" ] || [ "$(handoff_date "$hand")" != "$today" ]; then
+    hand=""
+  fi
+  [ -n "$hand" ] ||
+    handoff_refuse handoff "the plan's last Handoff note must be \"### Handoff → $want, $today\" (/se:handoff writes it): the other side gets none of this conversation, only the plan"
+
+  if ! attribution_off; then
+    printf '%s! cloud commits will carry attribution (a Claude-Session: trailer). Switch it off in the committed .claude/settings.json: {"attribution": {"commit": "", "pr": "", "sessionUrl": false}} — /se:setup adds it.%s\n\n' "$C_YELLOW" "$C_RESET"
+  fi
+
+  # Full refspec: a bare `+name` would read as a force push, and a tag of the
+  # same name could shadow the branch.
+  if ! pushed=$(git -C "$root" push -q -u origin "refs/heads/$branch:refs/heads/$branch" 2>&1); then
+    case "$pushed" in
+      *"[rejected]"*|*"fetch first"*|*"non-fast-forward"*)
+        if [ "$want" = "cloud" ]; then
+          handoff_refuse handoff "push rejected — origin/$branch has commits this checkout lacks; run se pickup first" "$pushed"
+        fi
+        handoff_refuse handoff "push rejected — origin/$branch has newer commits; git pull --ff-only, then hand off again" "$pushed"
+        ;;
+    esac
+    handoff_refuse handoff "push to origin failed — nothing was handed off:" "$pushed"
+  fi
+  short=$(git -C "$root" rev-parse --short HEAD)
+  printf '%spushed %s at %s to origin%s\n' "$C_GREEN" "$branch" "$short" "$C_RESET"
+
+  if [ "$want" = "local" ]; then
+    printf '\nOn your machine, in the worktree for %s: se pickup\n' "$branch"
+    exit 0
+  fi
+
+  rel=${plan#"$root"/}
+  url=$(git -C "$root" remote get-url origin)
+  repo=$(printf '%s' "$url" | sed -E -n 's#^(git@|ssh://git@|https://)github\.com[:/]([^/]+/[^/]+)$#\2#p' | sed 's/\.git$//')
+  [ -n "$repo" ] || repo="this repository"
+  prompt="Continue branch $branch. Stay on it and push only to it. Read $rel, its last '### Handoff → cloud' note first, then carry on with its TODO. Before you stop: add a note headed '### Handoff → local, YYYY-MM-DD' (that day) under '## Handoffs' at the end of that plan, with Done, Next, Open questions and Only in this conversation; commit, with no AI attribution of any kind; push this branch."
+  printf 'The cloud session starts from this commit.\n\n'
+  printf 'Start it before you leave, in a terminal on this machine:\n  claude --cloud "%s"\n\n' "$prompt"
+  printf 'Or from your phone: claude.ai/code → %s, branch %s, and paste:\n  %s\n' "$repo" "$branch" "$prompt"
+  exit 0
+}
+
+cmd_pickup() {
+  local branch plan here there ahead_log behind_log fetched merged
+  [ "${CLAUDE_CODE_REMOTE:-}" != "true" ] ||
+    handoff_refuse pickup "se pickup runs on your machine, once a cloud session has handed the branch back"
+  handoff_preflight pickup
+  fetched=$(git -C "$root" fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1) ||
+    handoff_refuse pickup "could not fetch $branch from origin:" "$fetched"
+  here=$(git -C "$root" rev-parse HEAD)
+  there=$(git -C "$root" rev-parse "refs/remotes/origin/$branch")
+  if [ "$here" = "$there" ]; then
+    printf '%snothing new on origin/%s%s\n' "$C_GREEN" "$branch" "$C_RESET"
+  elif git -C "$root" merge-base --is-ancestor "$here" "$there"; then
+    behind_log=$(git -C "$root" log --format='%h %s' "$here..$there")
+    # --no-overwrite-ignore: a file the cloud committed may exist here as an
+    # ignored, uncommitted local copy (private settings); git would replace it.
+    merged=$(git -C "$root" merge -q --ff-only --no-overwrite-ignore "$there" 2>&1) ||
+      handoff_refuse pickup "fast-forward to origin/$branch stopped, nothing changed. Usually the cloud committed a file this checkout keeps ignored: move it aside, then run se pickup again. Git said:" "$merged"
+    printf '%spicked up %d commit(s) from origin/%s:%s\n' "$C_GREEN" "$(printf '%s\n' "$behind_log" | grep -c .)" "$branch" "$C_RESET"
+    printf '%s\n' "$behind_log" | sed 's/^/  /'
+  elif git -C "$root" merge-base --is-ancestor "$there" "$here"; then
+    printf '%sthis checkout is ahead of origin/%s — nothing to pick up%s\n' "$C_GREEN" "$branch" "$C_RESET"
+  else
+    ahead_log=$(git -C "$root" log --format='%h %s' "$there..$here")
+    behind_log=$(git -C "$root" log --format='%h %s' "$here..$there")
+    handoff_refuse pickup "$branch and origin/$branch have diverged — both moved on, so nothing was changed. Combine them by hand (rebase or merge):" \
+      "$(printf 'here only:\n%s\non origin only:\n%s' "$(printf '%s\n' "$ahead_log" | sed 's/^/  /')" "$(printf '%s\n' "$behind_log" | sed 's/^/  /')")"
+  fi
+  if [ -n "$(last_handoff "$plan")" ]; then
+    printf '\n%sLast Handoff note (%s):%s\n' "$C_BOLD" "${plan#"$root"/}" "$C_RESET"
+    handoff_note "$plan"
+  fi
+  exit 0
+}
+
 cmd_plans() {
   local backlog action rel why
   backlog=$(plan_backlog)
@@ -1378,4 +1540,6 @@ case "${1:-status}" in
   debt)     cmd_debt ;;
   context)  cmd_context ;;
   plans)    cmd_plans ;;
+  handoff)  cmd_handoff ;;
+  pickup)   cmd_pickup ;;
 esac

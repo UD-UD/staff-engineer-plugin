@@ -85,13 +85,17 @@ without asking.
    and `docs/plan/` stating their purpose. Worktrees live inside the repo at
    `.claude/worktrees/`, so make sure it's ignored: if
    `git check-ignore -q .claude/worktrees` fails, append `.claude/worktrees/`
-   to `.git/info/exclude`. If `.gitignore` ignores `.claude/` as a whole,
-   rewrite that line as `.claude/*` followed by `!.claude/rules/` and
-   `!.claude/settings.json` — git cannot re-include a file under an ignored
-   directory, so the area notes would never be committed.
+   to `.git/info/exclude`. If `.claude/` is ignored as a whole — by
+   `.gitignore`, or by a global excludes file (`git check-ignore -v .claude`
+   names the source) — make `.gitignore` say, in this order: `!/.claude/`,
+   `.claude/*`, `!.claude/rules/`, `!.claude/settings.json` (replacing any
+   `.claude/` line). Git cannot re-include a file under an ignored directory,
+   so without the first line the area notes and the project settings would
+   never be committed.
    Done when: the four directories exist, `git check-ignore -q scratchpad`
    and `git check-ignore -q .claude/worktrees` both succeed, and
-   `git check-ignore -q .claude/rules/x.md` fails.
+   `git check-ignore -q .claude/rules/x.md` and
+   `git check-ignore -q .claude/settings.json` both fail.
 2. Start `docs/decisions.md` with the entry format:
 
    ```markdown
@@ -166,7 +170,16 @@ without asking.
    Done when: the project's suite runs the check and it passes — or fails
    only on a fat `CLAUDE.md`, which adoption step 4 slims.
 
-5. For an existing project, run the full adoption pass below instead of
+5. Keep attribution out of cloud sessions. A Claude cloud session reads only
+   the committed `.claude/settings.json`, and unless told otherwise it adds a
+   `Claude-Session:` trailer to every commit. Merge
+   `"attribution": {"commit": "", "pr": "", "sessionUrl": false}` into that
+   file, keeping its other keys, and commit it. Step 1's `.gitignore` lines
+   let it be committed.
+   Done when: `git ls-files .claude/settings.json` lists it and its
+   `attribution` holds those three values.
+
+6. For an existing project, run the full adoption pass below instead of
    just scaffolding.
    Done when: the adoption pass (steps 1-7 below) has been run to
    completion, or the user has explicitly deferred it.

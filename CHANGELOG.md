@@ -8,6 +8,20 @@ release first.
 
 ### Added
 
+- Leaving your desk: `/se:handoff`, `se handoff` and `se pickup` move a
+  branch to a Claude cloud session and back when the machine goes off. The
+  plan's dated Handoff note carries what the conversation knew.
+  - `se handoff` refuses until the work is committed and the note is
+    today's, then pushes (never forced) and prints the `claude --cloud`
+    command and the claude.ai route.
+  - `se pickup` fast-forwards only, and moves nothing when there is
+    uncommitted work or the two sides have diverged.
+  - The board marks a branch "handed to the cloud". In a cloud session the
+    `worktree` skill declines, and work goes back through the same note.
+- `setup` commits `attribution` switches in `.claude/settings.json`, so
+  cloud commits carry no `Claude-Session:` trailer. This repo carries them
+  too.
+
 - `se context`: what a session in this repo loads before any work — root
   `CLAUDE.md` and its `@imports`, `CLAUDE.local.md`, rule notes with no
   `paths:`, the memory index — against Claude Code's own limits (CLAUDE.md
@@ -49,6 +63,10 @@ release first.
 
 ### Fixed
 
+- `setup`'s `.gitignore` lines now lead with `!/.claude/`. A global excludes
+  file that ignores `.claude` (common) otherwise hid the directory, and git
+  cannot re-include files under an ignored directory, so area notes and
+  project settings were never committed.
 - `se`'s session ages on Linux: GNU `stat` read BSD's `-f %m` as a file
   system query, so the board's age column got garbage.
 - The PATH hint no longer prints in cloud sessions, where there is no

@@ -1039,5 +1039,224 @@ out=$(cd "$nogit" && PATH="$codexbin:$essbin" FAKE_LOGIN_RC=0 "$se" codex 2>&1);
 assert_exit "codex: works outside a git repo (exit 0)" 0 "$rc"
 assert_true "codex: outside a git repo prints the ready line" "$([ "$out" = "codex: ready (codex-cli 0.160.0)" ] && echo 0 || echo 1)"
 
+# --- handoff: hand the branch to a cloud session, pick it back up -----------
+# A cloud session clones the PUSHED branch and none of the conversation, so
+# `se handoff` refuses until everything is committed and the plan carries a
+# Handoff note from today, then pushes. `se pickup` brings the cloud's commits
+# back by fast-forward only. A bare repo stands in for GitHub; a second clone
+# with CLAUDE_CODE_REMOTE=true stands in for the cloud session.
+today=$(date +%F)
+hhome="$tmpdir/hhome"
+mkdir -p "$hhome"
+horigin="$tmpdir/horigin.git"
+git init -q --bare "$horigin"
+hrepo="$tmpdir/hrepo"
+mkdir -p "$hrepo"
+git -C "$hrepo" init -q -b main
+git -C "$hrepo" config user.email test@example.com
+git -C "$hrepo" config user.name Test
+printf '# h\n' > "$hrepo/README.md"
+git -C "$hrepo" add -A
+git -C "$hrepo" commit -q -m init
+git -C "$hrepo" remote add origin "$horigin"
+git -C "$hrepo" push -q -u origin main 2>/dev/null
+handoff() { (cd "$1" && HOME="$hhome" SE_COLOR=never "$se" handoff 2>&1); }
+pickup() { (cd "$1" && HOME="$hhome" SE_COLOR=never "$se" pickup 2>&1); }
+
+out=$(handoff "$hrepo"); rc=$?
+assert_exit "handoff: refuses on the base branch" 1 "$rc"
+assert_contains "handoff: says it will not hand off the base branch" "$out" "you are on main"
+git -C "$hrepo" checkout -q --detach
+out=$(handoff "$hrepo"); rc=$?
+assert_exit "handoff: refuses a detached HEAD" 1 "$rc"
+assert_contains "handoff: says the HEAD is detached" "$out" "detached HEAD"
+git -C "$hrepo" checkout -q main
+
+git -C "$hrepo" checkout -q -b feat-h
+out=$(handoff "$hrepo"); rc=$?
+assert_exit "handoff: refuses a branch with no plan" 1 "$rc"
+assert_contains "handoff: names the missing plan" "$out" "no plan for feat-h"
+
+mkdir -p "$hrepo/docs/plan"
+printf '# plan\n\n## TODO\n- [x] 1. first\n- [ ] 2. second\n' > "$hrepo/docs/plan/feat-h.md"
+out=$(handoff "$hrepo"); rc=$?
+assert_exit "handoff: refuses uncommitted work" 1 "$rc"
+assert_contains "handoff: lists the uncommitted file" "$out" "docs/plan/feat-h.md"
+assert_contains "handoff: says why uncommitted work matters" "$out" "the cloud only gets what is pushed"
+
+git -C "$hrepo" add -A
+git -C "$hrepo" commit -q -m "plan"
+out=$(handoff "$hrepo"); rc=$?
+assert_exit "handoff: refuses a plan with no Handoff note" 1 "$rc"
+assert_contains "handoff: asks for today's note" "$out" "### Handoff → cloud, $today"
+
+printf '\n## Handoffs\n\n### Handoff → cloud, 2020-01-01\n**Next:** old\n' >> "$hrepo/docs/plan/feat-h.md"
+git -C "$hrepo" commit -q -am "old note"
+out=$(handoff "$hrepo"); rc=$?
+assert_exit "handoff: refuses a note from another day" 1 "$rc"
+
+printf '\n### Handoff → local, %s (written in the cloud)\n**Next:** wrong way\n' "$today" >> "$hrepo/docs/plan/feat-h.md"
+git -C "$hrepo" commit -q -am "local note"
+out=$(handoff "$hrepo"); rc=$?
+assert_exit "handoff: refuses a note pointing the wrong way, even one that names the cloud" 1 "$rc"
+out=$(cd "$hrepo" && HOME="$hhome" SE_COLOR=never "$se" 2>&1)
+assert_not_contains "board: a note pointing back is not 'handed to the cloud'" "$out" "handed to the cloud"
+
+printf '\n### Handoff → cloud, %s\n**Done:** item 1\n**Next:** item 2\n' "$today" >> "$hrepo/docs/plan/feat-h.md"
+git -C "$hrepo" commit -q -am "handoff note"
+git -C "$hrepo" remote rename origin upstream
+out=$(handoff "$hrepo"); rc=$?
+assert_exit "handoff: refuses without an origin remote" 1 "$rc"
+assert_contains "handoff: says the cloud clones from origin" "$out" "no origin remote"
+git -C "$hrepo" remote rename upstream origin
+
+out=$(handoff "$hrepo"); rc=$?
+assert_exit "handoff: succeeds once everything is in place" 0 "$rc"
+assert_true "handoff: origin has the branch at this commit" "$([ "$(git -C "$horigin" rev-parse feat-h 2>/dev/null)" = "$(git -C "$hrepo" rev-parse HEAD)" ] && echo 0 || echo 1)"
+assert_true "handoff: the branch now tracks origin" "$([ "$(git -C "$hrepo" rev-parse --abbrev-ref 'feat-h@{upstream}' 2>/dev/null)" = "origin/feat-h" ] && echo 0 || echo 1)"
+assert_contains "handoff: prints the commit the cloud starts from" "$out" "$(git -C "$hrepo" rev-parse --short HEAD)"
+assert_contains "handoff: prints the cloud command" "$out" "claude --cloud \"Continue branch feat-h"
+assert_contains "handoff: the prompt names the plan" "$out" "docs/plan/feat-h.md"
+assert_contains "handoff: the prompt asks for a note back" "$out" "### Handoff → local"
+assert_contains "handoff: warns when cloud commits would carry attribution" "$out" "sessionUrl"
+
+mkdir -p "$hrepo/.claude"
+printf '{"attribution": {"commit": "", "pr": "", "sessionUrl": false}}\n' > "$hrepo/.claude/settings.json"
+# A global excludes file often ignores .claude/ outright: the switches then sit
+# on disk, uncommitted, and the cloud never sees them.
+printf '/.claude\n' >> "$hrepo/.git/info/exclude"
+out=$(handoff "$hrepo"); rc=$?
+assert_exit "handoff: an ignored settings file is not uncommitted work" 0 "$rc"
+assert_contains "handoff: still warns when the switches are on disk but not committed" "$out" "sessionUrl"
+git -C "$hrepo" add -f .claude/settings.json
+git -C "$hrepo" commit -q -m "no attribution in the cloud"
+out=$(handoff "$hrepo"); rc=$?
+assert_exit "handoff: succeeds again after a new commit" 0 "$rc"
+assert_not_contains "handoff: no attribution warning once the switches are set" "$out" "sessionUrl"
+assert_contains "handoff: the prompt forbids attribution" "$out" "no AI attribution"
+assert_contains "handoff: a non-GitHub origin gets the generic phone route" "$out" "claude.ai/code → this repository, branch feat-h"
+# A GitHub origin names the repo to pick on the phone. Fetch URL GitHub, push
+# URL the local stand-in, so the push still lands.
+git -C "$hrepo" remote set-url origin git@github.com:acme/widgets.git
+git -C "$hrepo" remote set-url --push origin "$horigin"
+out=$(handoff "$hrepo")
+assert_contains "handoff: a GitHub origin names owner/repo for the phone" "$out" "claude.ai/code → acme/widgets, branch feat-h"
+git -C "$hrepo" remote set-url --push origin "$tmpdir/nowhere.git"
+out=$(handoff "$hrepo"); rc=$?
+assert_exit "handoff: a failed push fails" 1 "$rc"
+assert_contains "handoff: a failed push says nothing was handed off" "$out" "push to origin failed"
+assert_not_contains "handoff: a failed push that was not a rejection does not send you to pickup" "$out" "se pickup"
+git -C "$hrepo" remote set-url origin "$horigin"
+git -C "$hrepo" config --unset remote.origin.pushurl
+
+out=$(cd "$hrepo" && HOME="$hhome" SE_COLOR=never "$se" 2>&1)
+assert_contains "board: shows a branch handed to the cloud" "$out" "feat-h — handed to the cloud $today"
+
+# The cloud session: a fresh clone of the pushed branch.
+hcloud="$tmpdir/hcloud"
+git clone -q -b feat-h "$horigin" "$hcloud" 2>/dev/null
+git -C "$hcloud" config user.email cloud@example.com
+git -C "$hcloud" config user.name Cloud
+cloud_handoff() { (cd "$hcloud" && HOME="$hhome" CLAUDE_CODE_REMOTE=true SE_COLOR=never "$se" handoff 2>&1); }
+out=$(cloud_handoff); rc=$?
+assert_exit "handoff (cloud): refuses until the note points back" 1 "$rc"
+assert_contains "handoff (cloud): asks for a note back" "$out" "### Handoff → local, $today"
+
+git -C "$hcloud" checkout -q -b claude/side
+out=$(cloud_handoff); rc=$?
+assert_exit "handoff (cloud): refuses a branch the plan does not name" 1 "$rc"
+assert_contains "handoff (cloud): names the branch with no plan" "$out" "no plan for claude/side"
+git -C "$hcloud" checkout -q feat-h
+
+sed -i.bak 's/- \[ \] 2. second/- [x] 2. second/' "$hcloud/docs/plan/feat-h.md" && rm -f "$hcloud/docs/plan/feat-h.md.bak"
+printf '\n### Handoff → local, %s\n**Done:** item 2\n**Next:** wire the pickup\n' "$today" >> "$hcloud/docs/plan/feat-h.md"
+git -C "$hcloud" commit -q -am "cloud: tick item 2"
+out=$(cloud_handoff); rc=$?
+assert_exit "handoff (cloud): pushes once the note points back" 0 "$rc"
+assert_contains "handoff (cloud): tells the owner what to run at the desk" "$out" "se pickup"
+assert_not_contains "handoff (cloud): prints no cloud command in the cloud" "$out" "claude --cloud"
+assert_true "handoff (cloud): origin has the cloud's commit" "$([ "$(git -C "$horigin" rev-parse feat-h)" = "$(git -C "$hcloud" rev-parse HEAD)" ] && echo 0 || echo 1)"
+
+out=$(cd "$hcloud" && HOME="$hhome" CLAUDE_CODE_REMOTE=true SE_COLOR=never "$se" pickup 2>&1); rc=$?
+assert_exit "pickup: refuses in a cloud session" 1 "$rc"
+assert_contains "pickup: says where it runs" "$out" "runs on your machine"
+
+# Back at the desk.
+touch "$hrepo/stray.txt"
+before=$(git -C "$hrepo" rev-parse HEAD)
+out=$(pickup "$hrepo"); rc=$?
+assert_exit "pickup: refuses uncommitted work" 1 "$rc"
+assert_contains "pickup: lists the uncommitted file" "$out" "stray.txt"
+assert_true "pickup: a refusal moves nothing" "$([ "$(git -C "$hrepo" rev-parse HEAD)" = "$before" ] && echo 0 || echo 1)"
+rm -f "$hrepo/stray.txt"
+
+out=$(pickup "$hrepo"); rc=$?
+assert_exit "pickup: fast-forwards to the cloud's work" 0 "$rc"
+assert_true "pickup: this checkout is at origin's commit" "$([ "$(git -C "$hrepo" rev-parse HEAD)" = "$(git -C "$horigin" rev-parse feat-h)" ] && echo 0 || echo 1)"
+assert_contains "pickup: lists the commits it brought back" "$out" "cloud: tick item 2"
+assert_contains "pickup: prints the cloud's Handoff note" "$out" "wire the pickup"
+assert_true "pickup: the item the cloud ticked is ticked here" "$(grep -q -- '- \[x\] 2. second' "$hrepo/docs/plan/feat-h.md" && echo 0 || echo 1)"
+out=$(cd "$hrepo" && HOME="$hhome" SE_COLOR=never "$se" 2>&1)
+assert_not_contains "board: the cloud line clears once the note points back" "$out" "handed to the cloud"
+
+out=$(pickup "$hrepo"); rc=$?
+assert_exit "pickup: nothing new is not an error" 0 "$rc"
+assert_contains "pickup: says nothing is new" "$out" "nothing new"
+
+# The cloud commits a file this desk keeps ignored and private: pickup stops
+# rather than replace it.
+printf 'cloud copy\n' > "$hcloud/private.txt"
+git -C "$hcloud" add private.txt
+git -C "$hcloud" commit -q -m "cloud: add private.txt"
+git -C "$hcloud" push -q origin feat-h 2>/dev/null
+printf '/private.txt\n' >> "$hrepo/.git/info/exclude"
+printf 'desk only\n' > "$hrepo/private.txt"
+before=$(git -C "$hrepo" rev-parse HEAD)
+out=$(pickup "$hrepo"); rc=$?
+assert_exit "pickup: refuses to overwrite an ignored local file" 1 "$rc"
+assert_contains "pickup: names the file it would overwrite" "$out" "private.txt"
+assert_true "pickup: the ignored file keeps the desk's copy" "$([ "$(cat "$hrepo/private.txt")" = "desk only" ] && echo 0 || echo 1)"
+assert_true "pickup: an overwrite refusal moves nothing" "$([ "$(git -C "$hrepo" rev-parse HEAD)" = "$before" ] && echo 0 || echo 1)"
+rm -f "$hrepo/private.txt"
+out=$(pickup "$hrepo"); rc=$?
+assert_exit "pickup: goes ahead once the local copy is moved aside" 0 "$rc"
+
+printf 'local\n' > "$hrepo/local.txt"
+git -C "$hrepo" add local.txt
+git -C "$hrepo" commit -q -m "local: more work"
+out=$(pickup "$hrepo"); rc=$?
+assert_exit "pickup: a checkout ahead of origin is not an error" 0 "$rc"
+assert_contains "pickup: says there is nothing to pick up" "$out" "nothing to pick up"
+
+printf 'cloud\n' > "$hcloud/cloud.txt"
+git -C "$hcloud" add cloud.txt
+git -C "$hcloud" commit -q -m "cloud: more work"
+git -C "$hcloud" push -q origin feat-h 2>/dev/null
+before=$(git -C "$hrepo" rev-parse HEAD)
+out=$(pickup "$hrepo"); rc=$?
+assert_exit "pickup: refuses diverged histories" 1 "$rc"
+assert_contains "pickup: names the divergence" "$out" "diverged"
+assert_contains "pickup: lists the local side" "$out" "local: more work"
+assert_contains "pickup: lists the cloud side" "$out" "cloud: more work"
+assert_true "pickup: a diverged refusal moves nothing" "$([ "$(git -C "$hrepo" rev-parse HEAD)" = "$before" ] && echo 0 || echo 1)"
+
+printf '\n### Handoff → cloud, %s\n**Next:** again\n' "$today" >> "$hrepo/docs/plan/feat-h.md"
+git -C "$hrepo" commit -q -am "handoff again"
+out=$(handoff "$hrepo"); rc=$?
+assert_exit "handoff: a rejected push fails" 1 "$rc"
+assert_contains "handoff: a rejected push says to pick up first" "$out" "se pickup"
+assert_true "handoff: never force-pushes over the cloud's work" "$([ "$(git -C "$horigin" rev-parse feat-h)" = "$(git -C "$hcloud" rev-parse HEAD)" ] && echo 0 || echo 1)"
+
+git -C "$hrepo" checkout -q -b feat-local
+printf '# plan\n\n## TODO\n- [ ] 1. x\n' > "$hrepo/docs/plan/feat-local.md"
+git -C "$hrepo" add docs/plan/feat-local.md
+git -C "$hrepo" commit -q -m "plan for a branch origin never saw"
+out=$(pickup "$hrepo"); rc=$?
+assert_exit "pickup: a failed fetch fails" 1 "$rc"
+assert_contains "pickup: a failed fetch names the branch" "$out" "could not fetch feat-local from origin"
+assert_contains "pickup: a failed fetch shows git's reason" "$out" "feat-local"
+assert_true "pickup: a failed fetch shows more than the headline" "$([ "$(printf '%s\n' "$out" | grep -c .)" -ge 2 ] && echo 0 || echo 1)"
+git -C "$hrepo" checkout -q feat-h
+
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

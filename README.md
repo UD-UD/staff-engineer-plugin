@@ -99,6 +99,38 @@ is for your own machine only, so the PATH hint stays quiet in the cloud.
 
 After editing the plugin: `claude plugin validate .` and `/reload-plugins`.
 
+### Leaving your desk
+
+When the machine goes off mid-feature, the work can carry on in a cloud
+session and come back. A cloud session clones only what is **pushed** and
+none of the conversation, so the branch's plan carries the work: a dated
+Handoff note in it stands in for the conversation.
+
+1. **`/se:handoff`** before you leave. It writes the note (done, next, open
+   questions, anything that lived only in the chat), commits your open work
+   once you have seen the messages, and runs `se handoff`, which refuses
+   until all of that is true, then pushes.
+2. **Start the cloud session.** Run the `claude --cloud "…"` line it prints
+   in a terminal on this machine, or open claude.ai/code on your phone and
+   pick the repo, the branch and the printed prompt. The prompt tells the
+   cloud to read the note first and to leave one back before it stops.
+3. **Back at the desk:** `se pickup` in the branch's worktree fast-forwards
+   to the cloud's commits and prints its note. It refuses, moving nothing,
+   when you have uncommitted work or both sides moved on. Meanwhile the
+   board marks the branch "handed to the cloud".
+
+Once per repo:
+- Install the Claude GitHub App on the repo, or run `/web-setup`.
+- Add se on claude.ai (above).
+- Commit `"attribution": {"commit": "", "pr": "", "sessionUrl": false}` in
+  `.claude/settings.json` (`/se:setup` does it). Without it, cloud commits
+  carry a `Claude-Session:` trailer.
+- Protect the base branch on GitHub, because a cloud session may push to any
+  branch.
+
+If the machine stays on, Remote Control (`/remote-control`) is simpler: you
+keep driving the same local session from your phone.
+
 ## Usage — one feature, start to finish
 
 ```mermaid
@@ -246,8 +278,9 @@ Human co-author trailers, `--force-with-lease`, and normal commits all pass.
 | `/se:commit` | Atomic conventional commits; secret/debug-tag scan; no attribution, no bypasses |
 | `/se:pr` | Self-reviewed PR with why-focused description and risk callouts |
 | `/se:status` | Runs `se` and helps act on its anomalies |
+| `/se:handoff` | Leaving your desk: writes the plan's Handoff note, commits open work you have seen, runs `se handoff` to push and print the cloud route; in the cloud, hands back the same way |
 | `/se:retro` | User-invoked look-back at the session/branch; classifies each finding as mechanical (a guard rule, `se` verb, or test) or judgement (a principle or skill edit) |
-| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name>` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed; `se codex` reports whether the Codex CLI is installed and logged in — all zero LLM tokens |
+| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name>` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed; `se handoff` / `se pickup` push a branch to a cloud session and fast-forward its work back, refusing anything unsafe; `se codex` reports whether the Codex CLI is installed and logged in — all zero LLM tokens |
 
 **Optional Codex second opinion.** When the Codex CLI is installed and
 logged in (`se codex` says `ready`), `/se:plan`, `/se:pr`, `/se:review` and
@@ -315,8 +348,8 @@ staff-engineer-plugin/
 ├── .claude-plugin/          # plugin.json + marketplace.json
 ├── PRINCIPLES.md            # always-on principles (SessionStart hook cats this)
 ├── PRINCIPLES-SUBAGENT.md   # digest injected into every delegated agent
-├── scripts/se               # workflow CLI: status · env · baseline · teardown · debt · context · plans · codex
-├── skills/                  # setup · worktree · grill · plan · check-sins · review · test · debug · commit · pr · status · retro
+├── scripts/se               # workflow CLI: status · env · baseline · teardown · debt · context · plans · handoff · pickup · codex
+├── skills/                  # setup · worktree · grill · plan · check-sins · review · test · debug · commit · pr · status · handoff · retro
 ├── agents/                  # builder (sonnet) · staff-reviewer · inquisitor · explainer (sonnet)
 ├── hooks/                   # SessionStart + SubagentStart injections, se-on-path.sh, PreToolUse → git-guard.sh · scratchpad-guard.sh
 ├── tests/                   # 283-assertion suite for the guards, the manifest, and every se verb

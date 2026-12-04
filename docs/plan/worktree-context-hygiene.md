@@ -215,6 +215,98 @@ docs say Anthropic-hosted cloud sessions ignore it; a setup-script install, beca
 do not say `claude` is on PATH then, so it could not be shown to work. Either is a follow-up if
 the account route proves insufficient.
 
+### 9. Hand work to the cloud and back (owner addition, 2026-12-04)
+
+**Problem.** The owner leaves the workstation, and the machine goes off. The work must carry on
+in a Claude cloud session (claude.ai/code, web or phone) and come back afterwards. The docs
+(2026-12-04) say:
+- The cloud clones the **pushed** branch, so unpushed commits and uncommitted changes stay
+  behind.
+- The CLI cannot move a running conversation to the cloud; `--teleport` only pulls one back.
+- The cloud cannot see `~/.claude`: user memory, user settings, local plugins.
+- The cloud tells Claude to add a `Claude-Session:` trailer to commits, which breaks the
+  no-attribution rule.
+
+Leaving today means pushing, writing down where you stopped, starting the cloud with the right
+instructions, and on return pulling without clobbering anything, all by hand.
+
+**Owner decisions:**
+- Machine-off is the case; Remote Control gets one README line.
+- Open work leaves as a normal commit the owner sees, then a push. No WIP commit, no bundle
+  upload.
+- se starts the cloud itself only if `claude --cloud` hands back a link. Otherwise it gives the
+  command.
+- Built here, in this worktree ("Build the handoff work here only").
+
+**Spike (done):**
+- `claude --cloud` without a terminal exits 1: "--cloud requires an interactive terminal". So
+  `se` prints the command to run in a terminal before leaving, plus the claude.ai route for the
+  phone.
+- The binary's settings schema has `attribution.commit`, `.pr` and `.sessionUrl`. The docs name
+  `sessionUrl: false` as the switch for the trailer.
+- Still unknown, and settled live in the round trip: whether `--cloud` works from a linked
+  worktree, and whether se loads in the cloud. The second needs this branch merged and the
+  marketplace added on claude.ai.
+
+**Approach — the plan file is the bridge.** The handoff note replaces the conversation. It goes
+under `## Handoffs` at the end of the plan, as `### Handoff → cloud, YYYY-MM-DD` (or
+`→ local`), with fixed headings:
+- **Done**, **Next**, **Open questions**;
+- **Only in this conversation**: decisions made in chat and not yet written down, and facts from
+  memory the cloud cannot read.
+
+No `- [ ]` lines, because `se` would count them as TODO.
+
+- **`se handoff`.** Refuses on the base branch or a detached HEAD, a dirty tree (it lists the
+  files), no plan, no `origin`, or no Handoff note dated today pointing the right way: `→ cloud`
+  locally, `→ local` in a cloud session (`CLAUDE_CODE_REMOTE=true`). Then it pushes with
+  `git push -u origin <branch>` and never forces; a rejected push says to `se pickup` first.
+  Locally it prints the commit the cloud starts from, the `claude --cloud "<prompt>"` command,
+  and the phone route (claude.ai/code → repo, branch, paste the prompt). The prompt is complete
+  on its own: read the plan's last Handoff note, stay on this branch, and leave a `→ local` note
+  and push before stopping. In the cloud it prints "on your machine, in this branch's worktree:
+  `se pickup`". It warns when the project's `.claude/settings.json` lacks the attribution
+  switches.
+- **`se pickup`** (local). Refuses on a dirty tree or in a cloud session. It fetches the branch
+  and acts on what it finds:
+  - nothing new → says so;
+  - behind → `git merge --ff-only`, listing the commits;
+  - ahead → nothing to pick up;
+  - diverged → refuses, listing both sides, and moves nothing.
+
+  Then it prints the last Handoff note.
+- **Board.** When a plan's last Handoff heading points `→ cloud`, the worktree gets the line
+  "handed to the cloud <date> → `se pickup` when back". It reads the file only, no network.
+- **`/se:handoff` skill.** Writes the note (judgement), commits the open work and the note after
+  the owner sees the message (the commit skill's rules), then runs `se handoff` and relays the
+  command. In the cloud, the same skill writes `→ local` and pushes.
+- **Cloud-safe edges.**
+  - `worktree` refuses in a cloud session: work on the branch the session was handed.
+  - `status` offers `se pickup`.
+  - `setup` writes `"attribution": {"commit": "", "pr": "", "sessionUrl": false}` into the
+    project's `.claude/settings.json`.
+  - This repo gets the same file, for the live round trip.
+
+**Rejected:**
+- Docs only: the forgotten push is found from the phone, too late.
+- Full automation (a cloud SessionStart hook, scheduled check-ins, teleport wrappers): more
+  moving parts, and the prompt already names the note.
+- Faking a terminal so `se` can run `claude --cloud` itself: that attaches a full-screen
+  interface the session cannot drive.
+
+**Non-goals:** moving the live conversation; syncing `~/.claude`; wrapping `--teleport`;
+multi-repo; Desktop's "Continue in cloud"; Remote Control support beyond one README line; any
+PRINCIPLES.md change (it is at 6,244 of 6,400 bytes).
+
+**Risks:**
+- Diverged work: `se pickup` refuses and moves nothing.
+- A thin note: fixed headings, and the skill lists chat-only decisions.
+- The cloud cutting its own branch: the prompt says to stay on the branch, and cloud-mode
+  `se handoff` refuses a branch with no plan.
+- The cloud can push any branch: branch protection on `main` is advised in the README.
+- One-time account setup by the owner: Claude GitHub App on the repo; the marketplace on
+  claude.ai after merge.
+
 ## Files touched
 
 - `bin/se` — `se context`; status line and anomalies; archived-plan lookup; teardown lists
@@ -408,3 +500,42 @@ Wave 3
         README layout line gained `context · plans`; the template's Node skip fails in CI.
         Put to the owner: the PRINCIPLES 5.0 / 1.3 KB targets were not met (6.1 / 1.5 KB,
         budgets set there) — needs their OK. Not ticked elsewhere: item 0 waits on CI.
+
+Wave 4 — handoff (approach §9; owner: "Build the handoff work here only")
+- [x] 8. Spike: `claude --cloud` without a terminal; the attribution keys
+      → verify: answers written into §9
+      — `--cloud` needs an interactive terminal (exit 1), so se prints the command; keys are
+        `attribution.commit` / `.pr` / `.sessionUrl`. Worktree + se-in-cloud left to item 12.
+- [x] 9. `se handoff`, `se pickup`, board line — test-first
+      → verify: red then green for every refusal, the push, fast-forward, ahead, diverged,
+        cloud mode, the attribution warning, the board line appearing and clearing
+      — 58 assertions, red (unknown verb) then green; test-se.sh 257/0. Untracked files are
+        listed one by one (`--untracked-files=all`). The phone route names owner/repo for a
+        GitHub origin. The cloud prompt also forbids AI attribution, for a cloud with no se.
+- [x] 10. `/se:handoff` skill; `worktree` refuses in a cloud session; `status` offers pickup;
+      `setup` writes the attribution switches; this repo's `.claude/settings.json`
+      → verify: manifest test green (new skill included); a headless cloud-like run
+        (`CLAUDE_CODE_REMOTE=true`) of the worktree skill refuses
+      — Headless run: refused, said why, no worktree or branch created. Found on the way: the
+        owner's global ~/.gitignore has `/.claude`, and git cannot re-include files under an
+        ignored directory, so setup's `.claude/*` + `!.claude/rules/` lines committed
+        nothing on such a machine (probe: no files visible). Setup now leads with
+        `!/.claude/`; this repo's .gitignore does the same for its settings file.
+- [x] 11. README "Leaving your desk", decisions, CHANGELOG, full suite, Claude review
+      → verify: suite green; findings fixed or put to the owner
+      — Suite 469/0; `claude plugin validate . --strict` passes. Claude staff-reviewer: 1
+        blocker, 3 should-fix, 2 consider. Fixed, each with a test red against the old
+        code:
+        - the attribution check read the file on disk, not HEAD's (an ignored copy
+          silenced it);
+        - pickup could overwrite an ignored local file (`--no-overwrite-ignore`);
+        - the direction was matched anywhere in the heading (now the word after the arrow);
+        - every push failure blamed the cloud, and fetch errors were dropped;
+        - pushes use a full refspec;
+        - detached-HEAD and failed-fetch tests added.
+        Put to the owner: this branch commits `.claude/settings.json`, which will replace
+        their ignored, uncommitted one in the main checkout (3 allow rules) on the first
+        pull after merge.
+- [ ] 12. Live round trip with the owner (after merge + marketplace): hand off, cloud ticks
+      an item and pushes, `se pickup` here
+      → verify: item ticked locally, note reads `→ local`, no `Claude-Session:` trailer

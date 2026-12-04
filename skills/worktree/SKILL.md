@@ -9,6 +9,11 @@ Main is untouched. Every feature lives in its own worktree with its own
 exclusive dev environment, so parallel features never fight over ports,
 databases, or uncommitted state.
 
+**Not in a cloud session.** When `CLAUDE_CODE_REMOTE` is `true`, stop here
+and tell the user so. A cloud session works on the branch it was handed,
+creating and tearing down worktrees happens at the desk, and work comes back
+through the `handoff` skill.
+
 ## 1. Create the worktree
 
 Worktrees live **inside the repo** at `.claude/worktrees/<name>` — Claude
