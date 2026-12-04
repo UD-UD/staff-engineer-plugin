@@ -122,7 +122,12 @@ diagnosable rather than mysterious.
         was inaccurate, so it now states the real reason and a new case covers
         a genuinely unmerged branch.
       — 157 pass, 0 fail (baseline 148).
-- [ ] 3. Tear down `ponytail-adoptions` with the fixed tool, after merge
+- [x] 3. Tear down `ponytail-adoptions` with the fixed tool, after merge
       → verify: it succeeds; `se` shows one worktree and no anomalies
       — pre-checked: its plan is 5 ticked / 0 open and the branch is merged,
         so the new gate admits it.
+      — done, confirmed 2026-12-04: the worktree and its local branch are gone
+        (only the remote branch remains). Ticked by the owner's decision when
+        `se plans` asked. The display-only `plan_file` fallback kept in step 2
+        was removed in 0.4.1: once finished plans were filed away, this very
+        plan, the lone leftover on main, showed as every new branch's plan.
