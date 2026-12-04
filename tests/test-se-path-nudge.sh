@@ -3,6 +3,9 @@
 # PATH / CLAUDE_PLUGIN_ROOT setups and assert what it prints and exits.
 # Never modifies se-path-nudge.sh; only ever runs it with a controlled env.
 set -u
+# A cloud session's CLAUDE_CODE_REMOTE=true would silence every local case;
+# the cloud case sets it itself.
+unset CLAUDE_CODE_REMOTE
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"

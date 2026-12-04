@@ -90,7 +90,11 @@ from its **Next**. If it refuses:
 
 - Work on the branch the session was given. Never create a worktree and never
   tear one down; both happen at the desk.
-- No AI attribution in commits, as everywhere.
+- No AI attribution in commits, as everywhere. If `se handoff` warns that
+  commits are authored as Claude, tell the user; the fix is the environment
+  variables above. Don't re-author the commits on a guess.
+- If the checkout has no `origin`, add the repo's GitHub URL as `origin` and
+  fetch the branch. (Seen live: a cloud checkout arrived without one.)
 
 ## One-time setup (the user, once per repo)
 
@@ -99,4 +103,8 @@ The README's "Leaving your desk" section has the steps:
 - the Claude GitHub App on the repo;
 - se added on claude.ai;
 - the attribution switches committed;
+- `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and
+  `GIT_COMMITTER_EMAIL` set to the user's own in the claude.ai cloud
+  environment. Otherwise the cloud commits as
+  `Claude <noreply@anthropic.com>`, and `se` warns about it on both sides.
 - branch protection on the base branch.

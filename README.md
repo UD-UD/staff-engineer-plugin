@@ -125,6 +125,11 @@ Once per repo:
 - Commit `"attribution": {"commit": "", "pr": "", "sessionUrl": false}` in
   `.claude/settings.json` (`/se:setup` does it). Without it, cloud commits
   carry a `Claude-Session:` trailer.
+- In your claude.ai cloud environment's variables, set `GIT_AUTHOR_NAME`,
+  `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` to your
+  own. The cloud machine otherwise commits as
+  `Claude <noreply@anthropic.com>`. `se handoff` (in the cloud) and
+  `se pickup` warn about any commit made that way.
 - Protect the base branch on GitHub, because a cloud session may push to any
   branch.
 

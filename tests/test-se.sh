@@ -3,6 +3,10 @@
 # repo (+ one linked worktree) under mktemp, drives `se` against it, and
 # tears the fixture down again. Never modifies scripts/se; only ever runs it.
 set -u
+# Run inside a Claude cloud session, the suite would inherit its
+# CLAUDE_CODE_REMOTE=true and every local-mode case would take the cloud path.
+# Cases that need the cloud set it themselves.
+unset CLAUDE_CODE_REMOTE
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
@@ -1162,6 +1166,12 @@ out=$(cloud_handoff); rc=$?
 assert_exit "handoff (cloud): refuses until the note points back" 1 "$rc"
 assert_contains "handoff (cloud): asks for a note back" "$out" "### Handoff → local, $today"
 
+git -C "$hcloud" remote rename origin gh
+out=$(cloud_handoff); rc=$?
+assert_exit "handoff (cloud): refuses a checkout with no origin" 1 "$rc"
+assert_contains "handoff (cloud): says how to add origin in the cloud" "$out" "git remote add origin https://github.com/"
+git -C "$hcloud" remote rename gh origin
+
 git -C "$hcloud" checkout -q -b claude/side
 out=$(cloud_handoff); rc=$?
 assert_exit "handoff (cloud): refuses a branch the plan does not name" 1 "$rc"
@@ -1195,6 +1205,7 @@ assert_exit "pickup: fast-forwards to the cloud's work" 0 "$rc"
 assert_true "pickup: this checkout is at origin's commit" "$([ "$(git -C "$hrepo" rev-parse HEAD)" = "$(git -C "$horigin" rev-parse feat-h)" ] && echo 0 || echo 1)"
 assert_contains "pickup: lists the commits it brought back" "$out" "cloud: tick item 2"
 assert_contains "pickup: prints the cloud's Handoff note" "$out" "wire the pickup"
+assert_not_contains "pickup: commits with a human author bring no authorship warning" "$out" "noreply@anthropic.com"
 assert_true "pickup: the item the cloud ticked is ticked here" "$(grep -q -- '- \[x\] 2. second' "$hrepo/docs/plan/feat-h.md" && echo 0 || echo 1)"
 out=$(cd "$hrepo" && HOME="$hhome" SE_COLOR=never "$se" 2>&1)
 assert_not_contains "board: the cloud line clears once the note points back" "$out" "handed to the cloud"
@@ -1205,10 +1216,16 @@ assert_contains "pickup: says nothing is new" "$out" "nothing new"
 
 # The cloud commits a file this desk keeps ignored and private: pickup stops
 # rather than replace it.
+# ...committed under the cloud machine's own identity, which se flags on both
+# sides: commit authorship stays human.
 printf 'cloud copy\n' > "$hcloud/private.txt"
 git -C "$hcloud" add private.txt
-git -C "$hcloud" commit -q -m "cloud: add private.txt"
-git -C "$hcloud" push -q origin feat-h 2>/dev/null
+git -C "$hcloud" -c user.name=Claude -c user.email=noreply@anthropic.com commit -q -m "cloud: add private.txt"
+out=$(cloud_handoff); rc=$?
+assert_exit "handoff (cloud): a Claude-authored commit still goes out" 0 "$rc"
+assert_contains "handoff (cloud): warns about a Claude-authored commit" "$out" "authored as Claude <noreply@anthropic.com>"
+assert_contains "handoff (cloud): names the Claude-authored commit" "$out" "cloud: add private.txt"
+assert_contains "handoff (cloud): says which variables to set" "$out" "GIT_AUTHOR_EMAIL"
 printf '/private.txt\n' >> "$hrepo/.git/info/exclude"
 printf 'desk only\n' > "$hrepo/private.txt"
 before=$(git -C "$hrepo" rev-parse HEAD)
@@ -1220,6 +1237,8 @@ assert_true "pickup: an overwrite refusal moves nothing" "$([ "$(git -C "$hrepo"
 rm -f "$hrepo/private.txt"
 out=$(pickup "$hrepo"); rc=$?
 assert_exit "pickup: goes ahead once the local copy is moved aside" 0 "$rc"
+assert_contains "pickup: warns about a Claude-authored commit it brought in" "$out" "authored as Claude <noreply@anthropic.com>"
+assert_contains "pickup: names the Claude-authored commit" "$out" "cloud: add private.txt"
 
 printf 'local\n' > "$hrepo/local.txt"
 git -C "$hrepo" add local.txt

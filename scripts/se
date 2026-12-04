@@ -1389,8 +1389,12 @@ handoff_preflight() { # verb
     fi
     handoff_refuse "$1" "uncommitted work here — commit it first, so nothing mixes with the cloud's:" "$dirty"
   fi
-  git -C "$root" remote get-url origin >/dev/null 2>&1 ||
+  if ! git -C "$root" remote get-url origin >/dev/null 2>&1; then
+    # Seen live: a cloud checkout can arrive with no remote at all.
+    [ "${CLAUDE_CODE_REMOTE:-}" != "true" ] ||
+      handoff_refuse "$1" "no origin remote in this cloud checkout — add the repo's GitHub URL (git remote add origin https://github.com/<owner>/<repo>), fetch $branch, then run se handoff again"
     handoff_refuse "$1" "no origin remote — the cloud clones the branch from origin (GitHub)"
+  fi
 }
 
 # Cloud commits carry a Claude-Session: trailer (and the usual attribution)
@@ -1409,6 +1413,21 @@ sys.exit(0 if ok else 1)
 '
 }
 
+# A cloud machine commits as Claude <noreply@anthropic.com> unless the owner
+# set GIT_AUTHOR_*/GIT_COMMITTER_* in the claude.ai environment. Commit
+# authorship stays human, so say so on both sides — warn, never block: a
+# refusal in the cloud would strand the work while the owner is away.
+claude_authored() { # git-log range args -> "<hash> <subject>" per Claude-made commit
+  git -C "$root" log --format='%h%x09%ae%x09%ce%x09%s' "$@" 2>/dev/null |
+    awk -F'\t' '$2 == "noreply@anthropic.com" || $3 == "noreply@anthropic.com" { print $1 " " $4 }'
+}
+authorship_warning() { # claude_authored output
+  [ -n "$1" ] || return 0
+  printf '%s! %d commit(s) authored as Claude <noreply@anthropic.com>, the cloud machine'"'"'s own git identity. Set GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL in your claude.ai cloud environment (README: Leaving your desk):%s\n' \
+    "$C_YELLOW" "$(printf '%s\n' "$1" | grep -c .)" "$C_RESET"
+  printf '%s\n' "$1" | sed 's/^/    /'
+}
+
 cmd_handoff() {
   local branch plan want today hand rel short url repo prompt pushed
   handoff_preflight handoff
@@ -1424,6 +1443,8 @@ cmd_handoff() {
   if ! attribution_off; then
     printf '%s! cloud commits will carry attribution (a Claude-Session: trailer). Switch it off in the committed .claude/settings.json: {"attribution": {"commit": "", "pr": "", "sessionUrl": false}} — /se:setup adds it.%s\n\n' "$C_YELLOW" "$C_RESET"
   fi
+
+  [ "$want" = "cloud" ] || authorship_warning "$(claude_authored HEAD --not --remotes=origin)"
 
   # Full refspec: a bare `+name` would read as a force push, and a tag of the
   # same name could shadow the branch.
@@ -1476,6 +1497,7 @@ cmd_pickup() {
       handoff_refuse pickup "fast-forward to origin/$branch stopped, nothing changed. Usually the cloud committed a file this checkout keeps ignored: move it aside, then run se pickup again. Git said:" "$merged"
     printf '%spicked up %d commit(s) from origin/%s:%s\n' "$C_GREEN" "$(printf '%s\n' "$behind_log" | grep -c .)" "$branch" "$C_RESET"
     printf '%s\n' "$behind_log" | sed 's/^/  /'
+    authorship_warning "$(claude_authored "$here..$there")"
   elif git -C "$root" merge-base --is-ancestor "$there" "$here"; then
     printf '%sthis checkout is ahead of origin/%s — nothing to pick up%s\n' "$C_GREEN" "$branch" "$C_RESET"
   else

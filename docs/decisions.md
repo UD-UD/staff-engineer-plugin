@@ -32,6 +32,13 @@ the command and the claude.ai route rather than starting the session. Cloud comm
 - **Remote Control support:** it only helps while the machine stays on, so it gets one README
   line.
 
+**Live round trip, the same day.** The first live run worked end to end. Its cloud commit
+carried no trailer, but its author was `Claude <noreply@anthropic.com>`, the VM's git identity.
+The owner chose to set `GIT_AUTHOR_*` / `GIT_COMMITTER_*` in the claude.ai environment, with
+`se` warning on both sides. **Rejected:** having `se handoff` write the owner's name and email
+into the prompt, which would put the email into prompt text; and refusing to push
+Claude-authored commits in the cloud, which would strand the work while the owner is away.
+
 ## 2026-12-04 — Keep project knowledge from drifting; make se work in cloud sessions
 
 **Decided.** After fancy-chat needed a four-commit clean-up (root `CLAUDE.md` at 122 KB,

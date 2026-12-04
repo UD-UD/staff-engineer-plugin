@@ -403,11 +403,16 @@ Wave 3:
 Baseline (2026-12-04, `bash tests/run.sh` at 95a17d2): pass=291 fail=0.
 
 Wave 0
-- [ ] 0. Cloud readiness: Linux CI matrix, `mtime_epoch` GNU-first, nudge silent when
+- [x] 0. Cloud readiness: Linux CI matrix, `mtime_epoch` GNU-first, nudge silent when
       `CLAUDE_CODE_REMOTE=true`, `${CLAUDE_PLUGIN_ROOT}` manifest assertion, `plugin validate
       --strict`, README "Cloud sessions"
       → verify: validate exits 0; nudge test red then green; suite green in `ubuntu:24.04`
       (seen failing on `stat` first); CI matrix names both OSes
+      — Linux proof, 2026-12-04: a real Claude cloud session (Linux, GNU bash 5.2.21, node
+        22) ran the suite at `0dd6c65`: 455/0 with `CLAUDE_CODE_REMOTE` cleared. The 14 short
+        of macOS are the pty picker checks, which skip there; `run.sh` now shows skips. With
+        the flag inherited it was 42 red, so the tests now clear it themselves. The CI matrix
+        still runs on the first PR.
       — done: `stat` GNU-first + session-age test; nudge quiet in cloud (red on the old
         script, green on the new); manifest check 10 (plugin paths via
         `${CLAUDE_PLUGIN_ROOT}`, fixture reports exactly 3); CI matrix. macOS 303/0.
@@ -539,6 +544,18 @@ Wave 4 — handoff (approach §9; owner: "Build the handoff work here only")
 - [ ] 12. Live round trip with the owner (after merge + marketplace): hand off, cloud ticks
       an item and pushes, `se pickup` here
       → verify: item ticked locally, note reads `→ local`, no `Claude-Session:` trailer
+      — First round trip done before the merge, owner present (the cloud had no se plugin):
+        `se handoff` pushed `0dd6c65` with no attribution warning; the owner started the
+        cloud; it followed the note, pushed `0676219`; `se pickup` fast-forwarded and printed
+        the cloud's note. No trailer. Found and fixed:
+        - tests inherited `CLAUDE_CODE_REMOTE`;
+        - the 14-count gap was hidden skips;
+        - the cloud checkout had no `origin` (it added one itself);
+        - the commit's author was `Claude <noreply@anthropic.com>`. Owner: set
+          `GIT_AUTHOR_*` / `GIT_COMMITTER_*` on claude.ai, and `se` warns on both sides.
+          `0676219` stays as it is.
+
+        Still open: the same trip with se installed from claude.ai after merge.
 
 ## Handoffs
 

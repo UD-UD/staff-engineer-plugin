@@ -21,6 +21,11 @@ release first.
 - `setup` commits `attribution` switches in `.claude/settings.json`, so
   cloud commits carry no `Claude-Session:` trailer. This repo carries them
   too.
+- `se handoff` (in the cloud) and `se pickup` warn about commits authored as
+  `Claude <noreply@anthropic.com>`, the cloud machine's own git identity. The
+  fix is `GIT_AUTHOR_*` / `GIT_COMMITTER_*` in the claude.ai environment.
+- `tests/run.sh` shows how many sections skipped (no pty, old Node), so
+  totals that differ between machines explain themselves.
 
 - `se context`: what a session in this repo loads before any work — root
   `CLAUDE.md` and its `@imports`, `CLAUDE.local.md`, rule notes with no
@@ -63,6 +68,9 @@ release first.
 
 ### Fixed
 
+- The suite passes inside a Claude cloud session. It no longer inherits
+  `CLAUDE_CODE_REMOTE=true`, which had sent every local-mode case down the
+  cloud path (42 failures in the first live run).
 - `setup`'s `.gitignore` lines now lead with `!/.claude/`. A global excludes
   file that ignores `.claude` (common) otherwise hid the directory, and git
   cannot re-include files under an ignored directory, so area notes and
