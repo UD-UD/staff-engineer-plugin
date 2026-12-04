@@ -539,3 +539,27 @@ Wave 4 — handoff (approach §9; owner: "Build the handoff work here only")
 - [ ] 12. Live round trip with the owner (after merge + marketplace): hand off, cloud ticks
       an item and pushes, `se pickup` here
       → verify: item ticked locally, note reads `→ local`, no `Claude-Session:` trailer
+
+## Handoffs
+
+### Handoff → cloud, 2026-12-04
+**Done:** items 1–11 built and committed (`ce66dc6`); the local suite is 469/0 on macOS. This
+handoff is a first live round trip before the merge: the cloud has no se plugin yet (claude.ai
+still serves `main`, which has `bin/`), but this repo's own `scripts/se` is on disk.
+
+**Next (for the cloud session):** change no code. On this Ubuntu machine:
+1. Run `bash tests/run.sh` and record every file's PASS/FAIL line and the total. If anything
+   fails, record the failing test names and their first error lines; do not fix them.
+2. Record the output of `echo "$CLAUDE_CODE_REMOTE"`, `uname -sr`, `bash --version | head -1`,
+   `node --version`, `command -v se || echo none`, `bash scripts/se help | head -2`, and
+   whether any `/se:` skills are available in this session.
+3. Write the `### Handoff → local, <date>` note under this one with those results (Done, Next,
+   Open questions, Only in this conversation), commit it alone, and push this branch.
+
+**Open questions:** none for the cloud. The owner decides the PRINCIPLES size budget and the
+main checkout's settings file (see item 11).
+
+**Only in this conversation:** the owner forbids AI attribution in commits and PRs: no
+`Co-Authored-By`, no `Claude-Session:` trailer. This repo's `.claude/settings.json` switches the
+trailer off, and the commit you make is the test of that. Do not open a PR, merge, or touch
+`main`; stay on `worktree-context-hygiene`.
