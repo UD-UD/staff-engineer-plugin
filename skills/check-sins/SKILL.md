@@ -16,7 +16,8 @@ the DAMNED / PENANCE / ABSOLVED verdict) live in the **inquisitor** agent.
 
 - **Plan mode** — a plan is being finalised: the plan text just presented, or
   `docs/plan/<flattened-branch>.md` (every character outside `[A-Za-z0-9._-]`
-  in the branch name replaced by `-`, same rule as the `plan` skill).
+  in the branch name replaced by `-`, same rule as the `plan` skill), or the
+  same name under `docs/plan/archive/` once the PR step has filed it.
 - **Change mode** — branch work: `git diff <base>...HEAD` plus uncommitted
   work (`git diff`, `git diff --staged`, untracked files that belong to it).
 

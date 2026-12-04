@@ -6,6 +6,82 @@ release first.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
+### Added
+
+- Leaving your desk: `/se:handoff`, `se handoff` and `se pickup` move a
+  branch to a Claude cloud session and back when the machine goes off. The
+  plan's dated Handoff note carries what the conversation knew.
+  - `se handoff` refuses until the work is committed and the note is
+    today's, then pushes (never forced) and prints the `claude --cloud`
+    command and the claude.ai route.
+  - `se pickup` fast-forwards only, and moves nothing when there is
+    uncommitted work or the two sides have diverged.
+  - The board marks a branch "handed to the cloud". In a cloud session the
+    `worktree` skill declines, and work goes back through the same note.
+- `setup` commits `attribution` switches in `.claude/settings.json`, so
+  cloud commits carry no `Claude-Session:` trailer. This repo carries them
+  too.
+- `se handoff` (in the cloud) and `se pickup` warn about commits authored as
+  `Claude <noreply@anthropic.com>`, the cloud machine's own git identity. The
+  fix is `GIT_AUTHOR_*` / `GIT_COMMITTER_*` in the claude.ai environment.
+- `tests/run.sh` shows how many sections skipped (no pty, old Node), so
+  totals that differ between machines explain themselves.
+
+- `se context`: what a session in this repo loads before any work — root
+  `CLAUDE.md` and its `@imports`, `CLAUDE.local.md`, rule notes with no
+  `paths:`, the memory index — against Claude Code's own limits (CLAUDE.md
+  200 lines; MEMORY.md 200 lines / 25 KB, past which notes silently never
+  load), plus index lines naming missing notes and notes the index omits.
+  Honours `autoMemoryDirectory`. The board shows a `context:` line and the
+  same findings as anomalies.
+- `se plans` and a board count of finished plans still in `docs/plan/`;
+  `/se:pr` files the branch's plan and those into `docs/plan/archive/` in
+  the branch's last commit. Plans with open items are listed for the owner,
+  never moved. The board, the teardown gate and reviewers read archived
+  plans.
+- `se teardown` names the memory notes that mention the branch; the
+  `worktree` skill marks them finished.
+- `SE_CODEX=off` (settings `env`) turns every Codex offer off; `ask` or
+  unset is the default, anything else is refused.
+- Review checks docs drift: what the diff removes or renames, grepped in
+  README, `CLAUDE.md`, `.claude/rules/` and `docs/architecture/`, reported
+  as `doc:line`; `se context` runs when the diff touches instructions.
+- `setup` ships `templates/context-budget.test.mjs` for the project's own
+  CI (root ≤ 200 lines, no imports, every rule note scoped by `paths:` that
+  match real files, every living-doc link resolves); the shim gains an
+  "Area notes, loaded on demand" section and the slim step moves area
+  sections into `.claude/rules/<area>.md`. `retro` routes navigation
+  findings to area notes.
+- Cloud sessions: README "Cloud sessions" section (the claude.ai account
+  route); CI runs the suite on Ubuntu 24.04 as well as macOS.
+
+### Changed
+
+- **`bin/se` moved to `scripts/se`.** claude.ai refuses a plugin with
+  anything in `bin/`, and claude.ai is the only route into cloud sessions.
+  A new SessionStart hook, `se-on-path.sh`, puts `scripts/` on the session
+  PATH, so a plain `se` still works in every session. A terminal link to
+  the old `bin/se` must be re-pointed at `scripts/se`.
+- `PRINCIPLES.md` drops procedure the skills already hold (7.3 → 6.1 KB,
+  every rule and section number kept); the manifest test holds it and the
+  subagent digest to byte budgets.
+
+### Fixed
+
+- The suite passes inside a Claude cloud session. It no longer inherits
+  `CLAUDE_CODE_REMOTE=true`, which had sent every local-mode case down the
+  cloud path (42 failures in the first live run).
+- `setup`'s `.gitignore` lines now lead with `!/.claude/`. A global excludes
+  file that ignores `.claude` (common) otherwise hid the directory, and git
+  cannot re-include files under an ignored directory, so area notes and
+  project settings were never committed.
+- `se`'s session ages on Linux: GNU `stat` read BSD's `-f %m` as a file
+  system query, so the board's age column got garbage.
+- The PATH hint no longer prints in cloud sessions, where there is no
+  terminal of the user's and it would repeat at every start.
+
 ## [0.3.1] - 2026-11-26
 
 ### Added

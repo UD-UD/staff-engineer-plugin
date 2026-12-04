@@ -4,9 +4,9 @@
 
 <br><br>
 
-![version](https://img.shields.io/badge/version-0.3.1-1D6FA5)
+![version](https://img.shields.io/badge/version-0.4.0-1D6FA5)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-plugin-1C2733)
-![skills](https://img.shields.io/badge/skills-12-8CC8F0)
+![skills](https://img.shields.io/badge/skills-13-8CC8F0)
 ![agents](https://img.shields.io/badge/agents-4-A78BD4)
 ![zero LLM CLI](https://img.shields.io/badge/se%20CLI-zero%20LLM-2C7A52)
 [![tests](https://img.shields.io/github/actions/workflow/status/UD-UD/staff-engineer-plugin/test.yml?branch=main&label=tests)](https://github.com/UD-UD/staff-engineer-plugin/actions/workflows/test.yml)
@@ -60,13 +60,14 @@ a private repo works only for someone whose `gh`/git credentials can read it.
 
 ### The `se` command in your terminal
 
-Installing the plugin puts `bin/` on PATH **inside Claude Code sessions**. A
-plain terminal never sees that, and the status board is most useful with no
-session running — so link it into a directory already on your PATH:
+A session-start hook puts the plugin's `scripts/` on PATH **inside Claude Code
+sessions**. A plain terminal never sees that, and the status board is most
+useful with no session running — so link it into a directory already on your
+PATH:
 
 ```bash
-ln -s /path/to/staff-engineer-plugin/bin/se ~/.local/bin/se   # any PATH dir
-rehash                                                        # zsh: refresh open shells
+ln -s /path/to/staff-engineer-plugin/scripts/se ~/.local/bin/se   # any PATH dir
+rehash                                                            # zsh: refresh open shells
 ```
 
 Point the link at a git clone and `git pull` keeps the command current. (An
@@ -75,7 +76,65 @@ or non-interactive shells.) Installed from GitHub via `/plugin install`
 there's no local clone to point at — so the first session prints the exact
 `ln -s` command for wherever the plugin actually landed.
 
+`se` used to live in `bin/se`. A link made to that path breaks once you update;
+re-point it with `ln -sf …/scripts/se ~/.local/bin/se`. (It moved because
+claude.ai refuses a plugin with anything in `bin/`, and claude.ai is how a
+plugin reaches cloud sessions.)
+
+### Cloud sessions
+
+A cloud session (Claude Code on the web) starts on a fresh Ubuntu machine with
+none of your own `~/.claude`. A repo's `.claude/settings.json` does not install
+plugins there: marketplace and plugin settings in a repo wait for the
+workspace-trust prompt, which a cloud session never shows. Add the plugin to
+your claude.ai account instead, once:
+
+1. Open claude.ai/customize/plugins → **Add** → **Add marketplace**.
+2. Enter `UD-UD/staff-engineer-plugin`.
+3. Install `se`. Account plugins download at the start of every cloud session.
+
+A `/plugin install` on your own machine does not add it to your account. In a
+cloud session `/se:status` and a plain `se` both work; the terminal link above
+is for your own machine only, so the PATH hint stays quiet in the cloud.
+
 After editing the plugin: `claude plugin validate .` and `/reload-plugins`.
+
+### Leaving your desk
+
+When the machine goes off mid-feature, the work can carry on in a cloud
+session and come back. A cloud session clones only what is **pushed** and
+none of the conversation, so the branch's plan carries the work: a dated
+Handoff note in it stands in for the conversation.
+
+1. **`/se:handoff`** before you leave. It writes the note (done, next, open
+   questions, anything that lived only in the chat), commits your open work
+   once you have seen the messages, and runs `se handoff`, which refuses
+   until all of that is true, then pushes.
+2. **Start the cloud session.** Run the `claude --cloud "…"` line it prints
+   in a terminal on this machine, or open claude.ai/code on your phone and
+   pick the repo, the branch and the printed prompt. The prompt tells the
+   cloud to read the note first and to leave one back before it stops.
+3. **Back at the desk:** `se pickup` in the branch's worktree fast-forwards
+   to the cloud's commits and prints its note. It refuses, moving nothing,
+   when you have uncommitted work or both sides moved on. Meanwhile the
+   board marks the branch "handed to the cloud".
+
+Once per repo:
+- Install the Claude GitHub App on the repo, or run `/web-setup`.
+- Add se on claude.ai (above).
+- Commit `"attribution": {"commit": "", "pr": "", "sessionUrl": false}` in
+  `.claude/settings.json` (`/se:setup` does it). Without it, cloud commits
+  carry a `Claude-Session:` trailer.
+- In your claude.ai cloud environment's variables, set `GIT_AUTHOR_NAME`,
+  `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` to your
+  own. The cloud machine otherwise commits as
+  `Claude <noreply@anthropic.com>`. `se handoff` (in the cloud) and
+  `se pickup` warn about any commit made that way.
+- Protect the base branch on GitHub, because a cloud session may push to any
+  branch.
+
+If the machine stays on, Remote Control (`/remote-control`) is simpler: you
+keep driving the same local session from your phone.
 
 ## Usage — one feature, start to finish
 
@@ -97,7 +156,10 @@ gitGraph
    `scratchpad/` (gitignored agent sandbox), `docs/architecture/` (complete
    project overview + `worktree.json` setup config), `docs/decisions.md`
    (reverse-chronological decision log), `docs/plan/` (one plan per
-   worktree), and a thin `CLAUDE.md` shim that routes agents into all of it.
+   worktree), a thin `CLAUDE.md` shim that routes agents into all of it,
+   `.claude/rules/<area>.md` notes that load only when their area is
+   touched, and a context-budget test in the project's own suite so CI
+   catches a `CLAUDE.md` that grows past 200 lines or a doc link that died.
 2. **`/se:worktree`** — every feature starts here: worktree off fresh main,
    inside the repo at `.claude/worktrees/<name>` via Claude Code's native
    mechanism (`claude --worktree <name>`, or the `EnterWorktree` tool
@@ -120,17 +182,23 @@ gitGraph
 5. **`/se:review`** — the read-only staff-reviewer examines the diff with
    fresh eyes; only findings that survive verification get reported — one
    line each (`file:line` — defect — failure scenario — fix), ranked
-   blocker / should-fix / consider.
+   blocker / should-fix / consider. It also greps the living docs for
+   anything the diff removes or renames, so a README never outlives the
+   feature it describes.
 6. **Mark the debt** — a deliberate shortcut or an approved SOLID exception
    leaves a `se-debt: <ceiling>, <upgrade trigger>` comment in the code;
    `se debt` greps them into a ledger and flags any with no trigger as rot
    risks.
 7. **`/se:commit`** and **`/se:pr`** — atomic conventional commits (the diff
    is scanned for secrets and debug leftovers first) and a self-reviewed PR
-   whose description leads with *why*.
+   whose description leads with *why*. Its last commit files the branch's
+   plan — and any other finished plan (`se plans`) — into
+   `docs/plan/archive/`, so `docs/plan/` only ever holds live work.
 8. **`se teardown <name>`** — after the merge, one command: refuses if the
    branch isn't merged or anything is unsaved, runs the pre-delete hooks,
-   then removes worktree and branch. No force flag exists.
+   then removes worktree and branch. No force flag exists. It then names the
+   memory notes that still mention the branch, so none keeps saying "in
+   flight" for work that shipped.
 
 ### Pause tonight, resume tomorrow
 
@@ -153,6 +221,11 @@ moments** (the worktree skill invokes `se env`, `se baseline`, and
 `se teardown` directly); you can also run any of them from a plain terminal:
 
 <img src="assets/se-verbs.svg" alt="The other four se verbs: se env copies files and runs post-create hooks, se baseline records PASS/FAIL, se teardown refuses a dirty worktree then removes it cleanly after merge, se debt lists debt markers" width="100%">
+
+Three read-only checks sit beside them: `se context` (what every session
+loads at start, against Claude Code's limits — the board shows a one-line
+summary of it), `se plans` (finished plans waiting to be filed), and
+`se codex` (whether the Codex CLI is ready, or switched off).
 
 ### The guardrails in action
 
@@ -210,15 +283,25 @@ Human co-author trailers, `--force-with-lease`, and normal commits all pass.
 | `/se:commit` | Atomic conventional commits; secret/debug-tag scan; no attribution, no bypasses |
 | `/se:pr` | Self-reviewed PR with why-focused description and risk callouts |
 | `/se:status` | Runs `se` and helps act on its anomalies |
+| `/se:handoff` | Leaving your desk: writes the plan's Handoff note, commits open work you have seen, runs `se handoff` to push and print the cloud route; in the cloud, hands back the same way |
 | `/se:retro` | User-invoked look-back at the session/branch; classifies each finding as mechanical (a guard rule, `se` verb, or test) or judgement (a principle or skill edit) |
-| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name>` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal); `se debt` ledgers `se-debt:` markers; `se codex` reports whether the Codex CLI is installed and logged in — all zero LLM tokens |
+| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name>` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed; `se handoff` / `se pickup` push a branch to a cloud session and fast-forward its work back, refusing anything unsafe; `se codex` reports whether the Codex CLI is installed and logged in — all zero LLM tokens |
 
 **Optional Codex second opinion.** When the Codex CLI is installed and
 logged in (`se codex` says `ready`), `/se:plan`, `/se:pr`, `/se:review` and
 `/se:debug` each offer it in one line — a second model on the plan, on the
 diff (uncommitted work or the current branch against its base), or on a
 debug that has run out of hypotheses (read-only, redacted note). Each offer says Codex can also read any file in the repo. Without
-Codex nothing changes and nothing is said.
+Codex nothing changes and nothing is said. To turn every offer off, set
+`SE_CODEX` to `off` in your user or project settings:
+
+```json
+{ "env": { "SE_CODEX": "off" } }
+```
+
+`se codex` then answers `codex: off` without looking, and no skill offers
+it. Unset or `ask` is the default; any other value is refused, so a typo
+never re-enables it. The Claude reviewers run either way.
 
 ## You know it is working when
 
@@ -229,7 +312,7 @@ Codex nothing changes and nothing is said.
 - **`/se:grill`** — the round ends with the frontier empty: a shared
   understanding restated back, not a fresh open question.
 - **`/se:plan`** — `docs/plan/<branch>.md` exists, ending in a
-  wave-grouped TODO checklist.
+  wave-grouped TODO checklist (in `docs/plan/archive/` once its PR opened).
 - **`/se:check-sins`** — the report ends on one line, `Verdict: DAMNED |
   PENANCE | ABSOLVED because <a specific finding>`, and every sin cites a
   `file:line` or plan line.
@@ -270,12 +353,12 @@ staff-engineer-plugin/
 ├── .claude-plugin/          # plugin.json + marketplace.json
 ├── PRINCIPLES.md            # always-on principles (SessionStart hook cats this)
 ├── PRINCIPLES-SUBAGENT.md   # digest injected into every delegated agent
-├── bin/se                   # workflow CLI: status · env · baseline · teardown · debt · codex
-├── skills/                  # setup · worktree · grill · plan · check-sins · review · test · debug · commit · pr · status · retro
+├── scripts/se               # workflow CLI: status · env · baseline · teardown · debt · context · plans · handoff · pickup · codex
+├── skills/                  # setup · worktree · grill · plan · check-sins · review · test · debug · commit · pr · status · handoff · retro
 ├── agents/                  # builder (sonnet) · staff-reviewer · inquisitor · explainer (sonnet)
-├── hooks/                   # SessionStart + SubagentStart injections, PreToolUse → git-guard.sh · scratchpad-guard.sh
+├── hooks/                   # SessionStart + SubagentStart injections, se-on-path.sh, PreToolUse → git-guard.sh · scratchpad-guard.sh
 ├── tests/                   # 283-assertion suite for the guards, the manifest, and every se verb
-├── .github/workflows/       # the same suite on every push and PR (macOS, bash 3.2)
+├── .github/workflows/       # the same suite on every push and PR (macOS with bash 3.2, and Ubuntu 24.04)
 └── assets/                  # README art
 ```
 

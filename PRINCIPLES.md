@@ -69,14 +69,6 @@ For multi-step tasks, state a brief plan:
 3. [Step] → verify: [check]
 ```
 
-Before implementation starts, turn the approved plan into a `## TODO`
-checklist in `docs/plan/<branch>.md`, and tick items off as each step
-completes — the checklist is the live state of the work.
-
-Execute in parallel where the plan allows: independent steps (disjoint
-files) go to Sonnet `builder` agents concurrently, wave by wave; the main
-session orchestrates — it verifies each result, ticks the TODO, and commits.
-
 **Every stage boundary is a stop. The user approves each one.**
 
 A plan is a proposal, not a mandate. At each boundary — plan →
@@ -98,13 +90,9 @@ explicit go-ahead.
 
 - Single responsibility, open/closed, Liskov substitution, interface
   segregation, dependency inversion — these are the default design posture.
-- If you feel strongly that SOLID adherence is wrong for a specific case
-  (e.g. it collides with Simplicity First — an interface for a single
-  implementation), do NOT deviate silently: explain why and ask for the
-  user's explicit approval first.
-- An approved deviation leaves the same `se-debt: <ceiling>, <upgrade
-  trigger>` marker, so the approval isn't lost in a chat transcript —
-  `se debt` (terminal) lists the ledger.
+- Never deviate silently (e.g. an interface for a single implementation,
+  against Simplicity First): explain why, get the user's explicit approval,
+  then mark it `se-debt: <ceiling>, <upgrade trigger>`.
 
 ## 6. Tests Are the Holy Grail
 
@@ -131,20 +119,14 @@ explicit go-ahead.
 
 **Self-contained projects. Main is untouched.**
 
-- Standard layout: `scratchpad/` (gitignored agent sandbox for intermediate
-  files and scripts — never the harness's per-session temp directory; a
-  guard refuses that and creates `scratchpad/` instead),
-  `docs/architecture/` (the complete project overview:
-  data flow, control flow, architecture mappings), `docs/decisions.md`
-  (reverse-chronological decision log), `docs/plan/` (implementation plans,
-  exactly one per worktree).
+- Standard layout (`setup` builds it): `scratchpad/` for intermediate files,
+  never the harness temp dir; `docs/architecture/`; `docs/decisions.md`;
+  `docs/plan/`, one plan per worktree.
 - Root `CLAUDE.md` is a thin shim that routes into `docs/` — keep it updated,
-  never let it grow into a manual.
-- Every feature starts in a new worktree off main; never commit to main.
-  Worktrees live inside the repo at `.claude/worktrees/<name>` — use Claude
-  Code's native mechanism (`EnterWorktree` / `claude --worktree`) when
-  available. Capture a test baseline the moment a worktree is created. After
-  the work merges, remove the worktree safely — never with `--force`.
+  never let it grow into a manual. Area knowledge goes in
+  `.claude/rules/<area>.md` scoped by `paths:`, loaded only when needed.
+- Every feature starts in a new worktree off main (`worktree` skill); never
+  commit to main, never remove a worktree with `--force`.
 
 ## 9. Write Respected Code
 

@@ -9,6 +9,11 @@ Main is untouched. Every feature lives in its own worktree with its own
 exclusive dev environment, so parallel features never fight over ports,
 databases, or uncommitted state.
 
+**Not in a cloud session.** When `CLAUDE_CODE_REMOTE` is `true`, stop here
+and tell the user so. A cloud session works on the branch it was handed,
+creating and tearing down worktrees happens at the desk, and work comes back
+through the `handoff` skill.
+
 ## 1. Create the worktree
 
 Worktrees live **inside the repo** at `.claude/worktrees/<name>` — Claude
@@ -157,8 +162,10 @@ worktree — safely, in this order:
 
 1. Confirm the merge actually landed: the branch appears in
    `git branch --merged main`.
-2. Tick the final TODO items in `docs/plan/<branch-name>.md`; the merged
-   plan file stays as the record of what was built.
+2. Tick the final TODO items in the branch's plan —
+   `docs/plan/archive/<branch-name>.md` once the PR filed it,
+   `docs/plan/<branch-name>.md` before; the merged plan file stays as the
+   record of what was built.
 3. If the session is currently *inside* the worktree (it got there via
    `EnterWorktree`), use `ExitWorktree` with `action: "remove"` — its
    refusal when uncommitted work remains is the safety; never pass
@@ -174,11 +181,17 @@ worktree — safely, in this order:
    and tell the user what you found and where you put it. Once clean, it
    runs the `preDelete` hooks, removes the worktree, deletes the branch,
    and prunes.
+5. Update the memory notes that still call this work in flight. `se
+   teardown` lists the notes in the project's memory folder naming the
+   branch or worktree (after `ExitWorktree`, search that folder for the
+   branch name yourself). Mark each finished — merged, the date, the PR —
+   and move its `MEMORY.md` line out of any "in flight" group. Delete a
+   note only when the user says so.
 
 Anything precious and gitignored (a local secret, a local `*.db` snapshot)
 belongs in `worktree.json`'s `copy` list, not just in a comment or your
 memory — that's what makes `se teardown`'s refusal mechanical instead of
 hoping someone remembers to check first.
 
-**Done when:** `git worktree list` no longer shows it and `git branch` no
-longer shows the branch.
+**Done when:** `git worktree list` no longer shows it, `git branch` no
+longer shows the branch, and no memory note still calls it in flight.

@@ -8,6 +8,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 
 total_pass=0
 total_fail=0
+total_skip=0
 any_fail=0
 
 for f in "$here"/test-*.sh; do
@@ -26,6 +27,12 @@ for f in "$here"/test-*.sh; do
   fi
   total_pass=$((total_pass + p))
   total_fail=$((total_fail + fcount))
+  # A section that cannot run here (no pty, old Node) prints SKIP lines and
+  # counts nothing; say so, or the totals differ between machines unexplained.
+  skips=$(printf '%s\n' "$out" | grep -c '^SKIP')
+  total_skip=$((total_skip + skips))
+  skipnote=""
+  [ "$skips" -eq 0 ] || skipnote="  ($skips skipped)"
 
   status="PASS"
   if [ "$rc" -ne 0 ] || [ "$fcount" -gt 0 ] || [ -z "$result_line" ]; then
@@ -33,13 +40,15 @@ for f in "$here"/test-*.sh; do
     any_fail=1
   fi
 
-  printf '%-24s %-4s pass=%d fail=%d\n' "$name" "$status" "$p" "$fcount"
+  printf '%-24s %-4s pass=%d fail=%d%s\n' "$name" "$status" "$p" "$fcount" "$skipnote"
   if [ "$status" = "FAIL" ]; then
     printf '%s\n' "$out" | sed 's/^/    /'
   fi
 done
 
-printf '\nTotal: pass=%d fail=%d\n' "$total_pass" "$total_fail"
+skipnote=""
+[ "$total_skip" -eq 0 ] || skipnote="  ($total_skip skipped — run where they can, e.g. a terminal with a pty)"
+printf '\nTotal: pass=%d fail=%d%s\n' "$total_pass" "$total_fail" "$skipnote"
 
 if [ "$any_fail" -eq 1 ]; then
   exit 1

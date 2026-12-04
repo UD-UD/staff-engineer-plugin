@@ -2,6 +2,87 @@
 
 Newest first. Each entry: what was decided, what was rejected, and why.
 
+## 2026-12-04 — Hand work to a cloud session through the plan file
+
+**Decided.** When the workstation goes off mid-feature (the owner's case), the work moves to a
+Claude cloud session and back through two things the cloud can see: the pushed branch, and a
+dated `### Handoff → cloud|local, <date>` note at the end of the branch's plan. The note
+stands in for the conversation, which cannot move: the CLI cannot push a live session to the
+cloud, and the cloud gets nothing from `~/.claude`. The mechanics are two `se` verbs:
+- `se handoff` refuses on the base branch, with uncommitted work, or without a plan, an
+  origin, or today's note pointing the right way; then it pushes, never forced.
+- `se pickup` fast-forwards only, and refuses uncommitted work and diverged histories.
+
+The `handoff` skill writes the note and commits open work after the owner sees it.
+`claude --cloud` needs an interactive terminal (tried: exit 1 without one), so `se` prints
+the command and the claude.ai route rather than starting the session. Cloud commits carry a
+`Claude-Session:` trailer unless the committed `.claude/settings.json` sets
+`attribution.sessionUrl` (with `commit` and `pr`) off: `setup` now writes it, and
+`se handoff` warns without it.
+
+**Rejected.**
+- **Docs only:** a forgotten push or an unwritten "where I stopped" is found from the phone,
+  too late.
+- **A WIP commit squashed later:** it rewrites pushed history.
+- **A bundle upload (`CCR_FORCE_BUNDLE`):** its push-back path is undocumented.
+- **Faking a terminal so se can run `claude --cloud`:** that attaches a full-screen interface
+  no session can drive.
+- **A cloud SessionStart hook, scheduled check-ins, teleport wrappers:** the prompt already
+  names the note.
+- **Remote Control support:** it only helps while the machine stays on, so it gets one README
+  line.
+
+**Live round trip, the same day.** The first live run worked end to end. Its cloud commit
+carried no trailer, but its author was `Claude <noreply@anthropic.com>`, the VM's git identity.
+The owner chose to set `GIT_AUTHOR_*` / `GIT_COMMITTER_*` in the claude.ai environment, with
+`se` warning on both sides. **Rejected:** having `se handoff` write the owner's name and email
+into the prompt, which would put the email into prompt text; and refusing to push
+Claude-authored commits in the cloud, which would strand the work while the owner is away.
+
+## 2026-12-04 — Keep project knowledge from drifting; make se work in cloud sessions
+
+**Decided.** After fancy-chat needed a four-commit clean-up (root `CLAUDE.md` at 122 KB,
+stale memory notes, 34 finished plans beside live ones, docs describing removed features,
+Codex offered after the owner chose Claude-only reviews), se measures and tidies instead of
+only stating rules: a new `se context` verb and board line report what loads at session start
+against Claude Code's own budgets (CLAUDE.md 200 lines; memory index 200 lines / 25 KB) and
+memory-index integrity; `setup` ships a generic context-budget test for the project's own CI;
+the `pr` step files `docs/plan/<branch>.md` (and other finished plans) into
+`docs/plan/archive/` on the branch, and `se` reads archived plans too; `se teardown` lists the
+memory notes naming the branch; review checks living docs for leftovers of what the diff
+removes or renames; `SE_CODEX=off|ask` (default `ask`) silences every Codex offer through
+`se codex`; `PRINCIPLES.md` drops procedure the skills already hold (every rule and number
+kept) with size budgets in the manifest test. The trim reached 6.1 KB, not the 5.0 KB
+estimated at planning: the named procedure was ~1.3 KB, and going further would cut rules,
+which the 2026-09-21 decision forbids — the budgets (6,400 / 1,550 bytes) are set at what it
+reached. The plans to file are listed by a small read-only verb, `se plans`, so the `pr`
+step reads a list rather than parsing the board. The owner also asked that se be installable in
+Claude cloud sessions: the suite runs on Linux in CI, `se`'s `stat` call works on GNU, the
+PATH hint stays quiet in cloud sessions, and the README documents the claude.ai account route.
+`claude plugin validate --strict` showed claude.ai refuses a plugin with files in `bin/`, so
+`bin/se` moved to `scripts/se` and a SessionStart hook (`se-on-path.sh`) puts `scripts/` on the
+session PATH through `CLAUDE_ENV_FILE`; plain `se` and the skills' full path were both checked
+in live headless sessions, local and with `CLAUDE_CODE_REMOTE=true` (owner: "keep both").
+
+**Rejected — command guards and owner-only baseline commands (ideas 1 and 2).** Not chosen by
+the owner.
+
+**Rejected — teardown filing the plan.** It would be a commit on main.
+
+**Rejected — an `se drift` verb.** What hurt fancy-chat was mostly meaning, which no grep
+finds; dead paths are covered by the template test in CI.
+
+**Rejected — an `always` value for `SE_CODEX`.** Codex was only ever an extra opinion; the
+Claude reviewers always run.
+
+**Rejected — `setup` writing `extraKnownMarketplaces` into project settings, or a setup-script
+install, for cloud sessions.** Anthropic-hosted cloud sessions never show the trust dialog
+those settings need, and the docs do not say `claude` is on PATH at setup time.
+
+**Rejected — keeping `bin/se` as a symlink to `scripts/se`.** Tried: validate still refuses
+the plugin. **Rejected — a second, `bin/`-free plugin for the cloud.** It would duplicate the
+whole tree.
+
 ## 2026-10-06 — Optional Codex second opinion via the CLI, detected by `se codex`
 
 **Decided.** When the Codex CLI is installed and logged in (`se codex`:

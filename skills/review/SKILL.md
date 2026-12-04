@@ -39,23 +39,33 @@ each changed file from disk rather than trusting your memory of it.
    secrets in code or logs, unsafe deserialization.
 5. **Contract breaks** — changed behavior that existing callers or tests
    depend on; API/schema changes without migration.
-6. **SOLID violations** — a class/module taking on a second responsibility,
+6. **Docs drift** — the diff removes or renames something the living docs
+   still name. List what it removes or renames: files
+   (`git diff --name-status -M` over the same scope), commands (package
+   scripts, CLI verbs and flags, make targets), settings and environment
+   variables. Grep the living docs — README, `CLAUDE.md`, `.claude/rules/`,
+   `docs/architecture/`; never `docs/plan/` or `docs/decisions.md`, which
+   record history — for each, and report every leftover as `doc:line`. For a
+   doc the diff itself edits, check every command it names exists. When the
+   diff touches `CLAUDE.md`, `CLAUDE.local.md` or `.claude/rules/`, run
+   `"${CLAUDE_PLUGIN_ROOT}/scripts/se" context` and report what it flags.
+7. **SOLID violations** — a class/module taking on a second responsibility,
    substitution-breaking subtypes, high-level code newly depending on
    concretions. Flag clear violations that will hurt maintenance, not
    textbook purity; note that intentional, user-approved deviations are fine.
-7. **Weak or weakened tests** — tests in the diff that can't meaningfully
+8. **Weak or weakened tests** — tests in the diff that can't meaningfully
    fail (no real assertions, over-mocked to the point of testing the mock),
    and any existing test the diff loosened, skipped, or deleted to get green.
-8. **Over-engineering** — abstractions with a single caller, speculative
+9. **Over-engineering** — abstractions with a single caller, speculative
    "flexibility" or configurability nobody asked for, error handling for
    impossible scenarios, 200 lines where 50 would do. Simplicity test: would
    a senior engineer call this overcomplicated?
-9. **Non-surgical changes** — changed lines that don't trace to the change's
-   stated intent: drive-by reformatting, "improved" adjacent code or comments,
-   refactors of things that weren't broken. Also the reverse: orphans the
-   change created (imports, variables, functions it made unused) but left
-   behind.
-10. **Naming and clarity** — only when a name is misleading, not merely
+10. **Non-surgical changes** — changed lines that don't trace to the change's
+    stated intent: drive-by reformatting, "improved" adjacent code or comments,
+    refactors of things that weren't broken. Also the reverse: orphans the
+    change created (imports, variables, functions it made unused) but left
+    behind.
+11. **Naming and clarity** — only when a name is misleading, not merely
     imperfect. Code should be respected by its next reader, human or agent:
     if it needs a comment to explain *what* it does, that's a finding.
 
@@ -95,7 +105,8 @@ Report first; apply fixes only when the user asks.
 Separately from severity-ranked findings, check the diff against the plan
 for the branch under review: locate `docs/plan/<branch>.md` (branch with
 `/` replaced by `-`, falling back to the fully flattened form — every
-character outside `[A-Za-z0-9._-]` replaced by `-`), or the plan path the
+character outside `[A-Za-z0-9._-]` replaced by `-`; the same names under
+`docs/plan/archive/` once the PR step has filed it), or the plan path the
 caller named directly. If found, report which TODO items are unfinished,
 which diff changes no TODO item asked for (checked against the plan's
 Non-goals), and which ticked items don't actually do what the step says. If
@@ -114,7 +125,7 @@ the one a human reads end to end.
 
 ## Codex second opinion
 
-Only when `"${CLAUDE_PLUGIN_ROOT}/bin/se" codex` prints `codex: ready (...)`
+Only when `"${CLAUDE_PLUGIN_ROOT}/scripts/se" codex` prints `codex: ready (...)`
 and exits 0 — the plugin's own copy, because `se` on PATH can be an older
 checkout with no `codex` verb, which would silently hide the offer. When the
 `pr` skill is the caller, skip this offer: `pr` makes one combined offer at
