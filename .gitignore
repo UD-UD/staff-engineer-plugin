@@ -1,2 +1,5 @@
 .DS_Store
 scratchpad/
+!/.claude/
+.claude/*
+!.claude/settings.json
