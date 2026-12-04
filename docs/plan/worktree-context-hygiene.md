@@ -563,3 +563,51 @@ main checkout's settings file (see item 11).
 `Co-Authored-By`, no `Claude-Session:` trailer. This repo's `.claude/settings.json` switches the
 trailer off, and the commit you make is the test of that. Do not open a PR, merge, or touch
 `main`; stay on `worktree-context-hygiene`.
+
+### Handoff → local, 2026-12-04
+**Done:** no code changed. On the cloud's Ubuntu machine, at `0dd6c65`:
+- `bash tests/run.sh` as the session runs it: **413 pass, 42 fail** (rc 1).
+  - PASS: context-budget-template 9/0, git-guard 21/0, manifest 107/0, scratchpad-guard
+    33/0, se-on-path 8/0.
+  - FAIL: se-path-nudge 12/5, se 223/37.
+  - Nudge failures: "fresh HOME: prints ln -s (got: )", "fresh HOME: links the plugin root's
+    scripts/se", "plugin-only se on PATH still nudges", "read-only HOME: still prints the
+    nudge", "~/.local/bin on PATH: printed target is ~/.local/bin".
+  - test-se.sh failures: every `se handoff` / `se pickup` case that expects local mode, e.g.
+    "handoff: asks for today's note (missing: ### Handoff → cloud, 2026-12-04)", "handoff:
+    succeeds once everything is in place (expected exit 0, got 1)", "pickup: fast-forwards to
+    the cloud's work (expected exit 0, got 1)", "board: the cloud line clears once the note
+    points back (unexpectedly present: handed to the cloud)", "handoff (cloud): refuses until
+    the note points back (expected exit 1, got 0)".
+- Cause: the cloud sets `CLAUDE_CODE_REMOTE=true` and the tests inherit it, so the nudge goes
+  quiet and handoff/pickup take the cloud branch. The same suite with
+  `env -u CLAUDE_CODE_REMOTE bash tests/run.sh`: **455 pass, 0 fail**, every file PASS
+  (se-path-nudge 17/0, se 260/0). Linux itself breaks nothing.
+- Environment: `CLAUDE_CODE_REMOTE=true`; `Linux 6.18.44-fc-v1252`; `GNU bash, version
+  5.2.21(1)-release (x86_64-pc-linux-gnu)`; node `v22.23.5`; `command -v se` → `none`;
+  `bash scripts/se help | head -2` → "se — deterministic status board for
+  worktree-per-feature development." / "Part of the staff-engineer (se) Claude Code plugin.
+  No LLM involved:". No `/se:` skills in this session (plugin not installed here, as expected
+  before merge).
+- The cloud checkout had no `origin` remote; the session added
+  `https://github.com/UD-UD/staff-engineer-plugin` and fetched this branch by hand.
+- This commit is the attribution test: the cloud's harness also told the session not to add
+  attribution lines, so check it on pickup with `git log -1 --format=%B`.
+
+**Next (local):**
+1. `se pickup`; confirm this commit has no `Co-Authored-By` or `Claude-Session:` line.
+2. Decide the test fix: each test that depends on local mode should clear
+   `CLAUDE_CODE_REMOTE` itself (e.g. `unset CLAUDE_CODE_REMOTE` at the top of
+   `tests/test-se.sh` and `tests/test-se-path-nudge.sh`, or in `tests/run.sh`), so the suite
+   is green inside a cloud session too. Test-first: today's 42 failures are the red.
+3. Items 0 and 12 stay open (CI run; live round trip after merge).
+
+**Open questions:**
+- Local count was 469 on macOS; here it is 455 with the variable cleared. No skips are
+  printed and no test checks the OS, so the 14 are unexplained — compare per-file counts on
+  macOS.
+- The push may be refused: when this session attached the repo, the service said pushes would
+  be refused (Claude GitHub App access). If this note is not on `origin`, the cloud session's
+  push failed — see the session.
+
+**Only in this conversation:** nothing beyond the above.
