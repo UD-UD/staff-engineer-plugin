@@ -45,10 +45,10 @@ out=$(HOME="$home1" CLAUDE_PLUGIN_ROOT="$plugin_root" PATH="$nobin:$sys_path" "$
 rc=$?
 if [ "$rc" -eq 0 ]; then ok "fresh HOME: exits 0"; else notok "fresh HOME: exits 0 (got $rc)"; fi
 if printf '%s' "$out" | grep -q 'ln -s'; then ok "fresh HOME: prints ln -s"; else notok "fresh HOME: prints ln -s (got: $out)"; fi
-if printf '%s' "$out" | grep -qF "$plugin_root"; then
-  ok "fresh HOME: prints the given CLAUDE_PLUGIN_ROOT"
+if printf '%s' "$out" | grep -qF "$plugin_root/scripts/se"; then
+  ok "fresh HOME: links the plugin root's scripts/se"
 else
-  notok "fresh HOME: prints the given CLAUDE_PLUGIN_ROOT (got: $out)"
+  notok "fresh HOME: links the plugin root's scripts/se (got: $out)"
 fi
 
 # --- Case 2: run again with the same HOME -> flag suppresses it ------------
@@ -65,15 +65,15 @@ rc3=$?
 if [ "$rc3" -eq 0 ]; then ok "se on PATH: exits 0"; else notok "se on PATH: exits 0 (got $rc3)"; fi
 if [ -z "$out3" ]; then ok "se on PATH: prints nothing"; else notok "se on PATH: prints nothing (got: $out3)"; fi
 
-# --- Case 3b: the ONLY se on PATH is the plugin's own bin/ -----------------
-# Claude Code puts an installed plugin's bin/ on the session PATH, so `se`
+# --- Case 3b: the ONLY se on PATH is the plugin's own scripts/ --------------
+# se-on-path.sh puts the plugin's scripts/ on the session PATH, so `se`
 # resolves in here while the user's terminal still can't find it. That is
 # exactly who the nudge is for, so it must still fire.
 home3b="$tmpdir/home3b"
-mkdir -p "$home3b" "$plugin_root/bin"
-printf '#!/bin/sh\nexit 0\n' > "$plugin_root/bin/se"
-chmod +x "$plugin_root/bin/se"
-out3b=$(HOME="$home3b" CLAUDE_PLUGIN_ROOT="$plugin_root" PATH="$plugin_root/bin:$nobin:$sys_path" "$nudge")
+mkdir -p "$home3b" "$plugin_root/scripts"
+printf '#!/bin/sh\nexit 0\n' > "$plugin_root/scripts/se"
+chmod +x "$plugin_root/scripts/se"
+out3b=$(HOME="$home3b" CLAUDE_PLUGIN_ROOT="$plugin_root" PATH="$plugin_root/scripts:$nobin:$sys_path" "$nudge")
 rc3b=$?
 if [ "$rc3b" -eq 0 ]; then ok "plugin-only se: exits 0"; else notok "plugin-only se: exits 0 (got $rc3b)"; fi
 case "$out3b" in
@@ -115,6 +115,16 @@ if printf '%s' "$out6" | grep -qF "$localbin/se"; then
 else
   notok "~/.local/bin on PATH: printed target is ~/.local/bin (got: $out6)"
 fi
+
+# --- Case 7: cloud session -> prints nothing, exits 0 -----------------------
+# Each cloud session is a fresh machine with no terminal of the user's, so the
+# flag never survives and the hint would repeat, wrongly, at every start.
+home7="$tmpdir/home7"
+mkdir -p "$home7"
+out7=$(CLAUDE_CODE_REMOTE=true HOME="$home7" CLAUDE_PLUGIN_ROOT="$plugin_root" PATH="$nobin:$sys_path" "$nudge")
+rc7=$?
+if [ "$rc7" -eq 0 ]; then ok "cloud session: exits 0"; else notok "cloud session: exits 0 (got $rc7)"; fi
+if [ -z "$out7" ]; then ok "cloud session: prints nothing"; else notok "cloud session: prints nothing (got: $out7)"; fi
 
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

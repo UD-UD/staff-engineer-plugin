@@ -22,7 +22,11 @@ Each category names a place the environment can be strengthened, and when
 it's worth opening.
 
 - **Navigation** — the agent spent turns finding the right file. Fix: a
-  pointer in `docs/architecture` or the `CLAUDE.md` shim.
+  pointer in the area note for that part of the code
+  (`.claude/rules/<area>.md`, loaded only when its `paths:` match) or in
+  `docs/architecture`. The root `CLAUDE.md` gets it only when every session
+  needs it — that file loads in full every time, and growing it one helpful
+  pointer at a time is how it reaches 1,500 lines.
 - **Automated checks** — a mistake shipped that a check would have caught.
   Fix: a test, a git-guard rule, or a CI job. A repo with no guardrail at
   all is itself a finding, not a neutral default.

@@ -83,7 +83,7 @@ would trip the guard on this repo. -->
 
 A result that kills the hypothesis moves you to the next one on the list.
 When every listed hypothesis is dead, go back to step 3 for a new ranked
-list. First, if `"${CLAUDE_PLUGIN_ROOT}/bin/se" codex` (the plugin's own
+list. First, if `"${CLAUDE_PLUGIN_ROOT}/scripts/se" codex` (the plugin's own
 copy — `se` on PATH may be an older checkout) prints `codex: ready (...)` and
 exits 0, offer a Codex diagnosis: "Get a Codex diagnosis? Codex (OpenAI) gets
 a redacted note of the red command, the minimised repro, and the ruled-out

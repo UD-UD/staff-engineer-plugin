@@ -373,6 +373,93 @@ PY
   LAST_CHECK_FAIL=$local_fail
 }
 
+# --- check 10: plugin files are reached through ${CLAUDE_PLUGIN_ROOT} -------
+#
+# An installed plugin runs from a cache copy (always, in a cloud session), so
+# a hook or skill that names one of the plugin's own runnable files by a
+# relative or absolute path finds nothing there.
+
+check_plugin_root_paths() { # ROOT mode(real|fixture)
+  local check_root="$1" mode="$2"
+  local local_fail=0
+  local status msg detail line
+  while IFS='|' read -r status msg detail; do
+    [ -n "$status" ] || continue
+    line="$msg"
+    [ -n "$detail" ] && line="$msg ($detail)"
+    if [ "$status" = "OK" ]; then
+      if [ "$mode" = "real" ]; then ok "$line"; else printf 'ok - [fixture] %s\n' "$line"; fi
+    else
+      local_fail=$((local_fail + 1))
+      if [ "$mode" = "real" ]; then notok "$line"; else printf 'not ok - [fixture] %s\n' "$line"; fi
+    fi
+  done < <(
+    python3 - "$check_root" <<'PY'
+import glob, os, re, sys
+
+root = sys.argv[1]
+files = [os.path.join(root, "hooks", "hooks.json")]
+files += sorted(glob.glob(os.path.join(root, "skills", "*", "SKILL.md")))
+files += sorted(glob.glob(os.path.join(root, "agents", "*.md")))
+
+own = re.compile(r'(scripts/se\b|hooks/scripts/|skills/[a-z0-9-]+/templates/)')
+prefix = "${CLAUDE_PLUGIN_ROOT}/"
+found = 0
+for f in files:
+    if not os.path.isfile(f):
+        continue
+    rel = os.path.relpath(f, root)
+    with open(f, encoding="utf-8") as fh:
+        for n, text in enumerate(fh, 1):
+            for m in own.finditer(text):
+                found += 1
+                good = text[:m.start()].endswith(prefix)
+                print("%s|plugin path goes through ${CLAUDE_PLUGIN_ROOT}|%s:%d %s"
+                      % ("OK" if good else "FAIL", rel, n, m.group(1)))
+if not found:
+    print("FAIL|at least one plugin path found to check|none")
+PY
+  )
+  LAST_CHECK_FAIL=$local_fail
+}
+
+# --- check 11: no bin/ folder -----------------------------------------------
+#
+# claude.ai refuses a plugin with anything in bin/ (`claude plugin validate`
+# says so), and claude.ai is the only route into cloud sessions. `se` lives in
+# scripts/ and se-on-path.sh puts it on the session PATH instead.
+
+check_no_bin() { # ROOT
+  if [ -e "$1/bin" ]; then
+    notok "no bin/ folder (claude.ai refuses a plugin with one)"
+  else
+    ok "no bin/ folder (claude.ai refuses a plugin with one)"
+  fi
+}
+
+# --- check 12: session-start text stays small -------------------------------
+#
+# Both files are injected whole into every session (PRINCIPLES.md also after
+# every compaction), and Claude Code cuts SessionStart output at 10,000
+# characters. The budgets are what the 2026-12-04 trim reached, so neither can
+# quietly regrow; procedure belongs in the skill that runs it.
+
+check_principles_budget() { # ROOT
+  local f budget n chars
+  for pair in "PRINCIPLES.md:6400" "PRINCIPLES-SUBAGENT.md:1550"; do
+    f=${pair%%:*} budget=${pair##*:}
+    n=$(wc -c < "$1/$f" | tr -d ' ')
+    if [ "$n" -le "$budget" ]; then ok "$f within $budget bytes ($n)"; else notok "$f within $budget bytes ($n)"; fi
+    chars=$(python3 -c 'import sys; print(len(open(sys.argv[1], encoding="utf-8").read()))' "$1/$f")
+    if [ "$chars" -lt 10000 ]; then ok "$f under the 10,000-character hook cap"; else notok "$f under the 10,000-character hook cap ($chars)"; fi
+  done
+  local missing="" k
+  for k in 1 2 3 4 5 6 7 8 9 10; do
+    grep -q "^## $k\. " "$1/PRINCIPLES.md" || missing="$missing $k"
+  done
+  if [ -z "$missing" ]; then ok "PRINCIPLES.md keeps sections 1-10"; else notok "PRINCIPLES.md keeps sections 1-10 (missing:$missing)"; fi
+}
+
 # --- negative fixture: proves checks 4 & 5 can fail -------------------------
 
 tmpdir=$(mktemp -d)
@@ -413,6 +500,9 @@ check_hook_paths "$root"
 check_no_debug_tag "$root"
 check_license "$root" real
 check_hook_quoting "$root" real
+check_plugin_root_paths "$root" real
+check_no_bin "$root"
+check_principles_budget "$root"
 
 # --- run the negative fixture (checks 4 & 5 only) ---------------------------
 #
@@ -459,6 +549,26 @@ if [ "$LAST_CHECK_FAIL" -eq 1 ]; then
   ok "negative fixture: exactly the unquoted hook command is reported as failing"
 else
   notok "negative fixture: exactly the unquoted hook command is reported as failing (got $LAST_CHECK_FAIL)"
+fi
+
+# --- negative fixture for check 10 ------------------------------------------
+
+mkdir -p "$fixture_root/skills/paths"
+cat > "$fixture_root/skills/paths/SKILL.md" <<'EOF'
+---
+name: paths
+description: Names plugin files three ways.
+---
+
+Run `scripts/se status`, then `"${CLAUDE_PLUGIN_ROOT}/scripts/se" env`, then copy
+`skills/paths/templates/x.txt` and run `~/.claude/plugins/se/hooks/scripts/z.sh`.
+EOF
+
+check_plugin_root_paths "$fixture_root" fixture
+if [ "$LAST_CHECK_FAIL" -eq 3 ]; then
+  ok "negative fixture: exactly the paths outside \${CLAUDE_PLUGIN_ROOT} are reported (3)"
+else
+  notok "negative fixture: exactly the paths outside \${CLAUDE_PLUGIN_ROOT} are reported (got $LAST_CHECK_FAIL, want 3)"
 fi
 
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"

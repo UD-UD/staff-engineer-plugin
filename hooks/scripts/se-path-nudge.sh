@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SessionStart hook: one-time nudge to link the `se` terminal command onto
-# PATH. Installing the plugin from a marketplace puts bin/ on PATH only
-# inside Claude Code sessions — a plain terminal has no idea `se` exists, or
+# PATH. Inside Claude Code sessions se-on-path.sh puts the plugin's scripts/ on
+# PATH — a plain terminal has no idea `se` exists, or
 # where. This tells them the exact command, using the real resolved plugin
 # root, so they never have to work it out.
 #
@@ -14,8 +14,12 @@ set -u
 # No plugin root means no ln -s command to give — nothing useful to say.
 [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] || exit 0
 
+# A cloud session is a fresh machine every time with no terminal of the
+# user's, so the hint would be wrong and repeat at every start.
+[ "${CLAUDE_CODE_REMOTE:-}" = "true" ] && exit 0
+
 # Does `se` resolve to something the user's own terminal will also find?
-# Careful: an installed plugin's bin/ is on PATH *inside Claude Code
+# Careful: se-on-path.sh puts the plugin's scripts/ on PATH *inside Claude Code
 # sessions*, so a naive `command -v se` always succeeds here and the nudge
 # would never fire for the people who need it most. A hit inside the plugin
 # root proves only that the session can see it — not the terminal.
@@ -54,11 +58,11 @@ done
 
 if [ -n "$target" ]; then
   printf 'The `se` command is not on your PATH yet. Link it in:\n'
-  printf '  ln -s "%s/bin/se" "%s/se"\n' "$CLAUDE_PLUGIN_ROOT" "$target"
+  printf '  ln -s "%s/scripts/se" "%s/se"\n' "$CLAUDE_PLUGIN_ROOT" "$target"
   printf 'Then run `rehash` (zsh) so open shells pick it up.\n'
 else
   printf 'The `se` command is not on your PATH yet. Link it into a directory on your PATH, e.g.:\n'
-  printf '  ln -s "%s/bin/se" ~/.local/bin/se\n' "$CLAUDE_PLUGIN_ROOT"
+  printf '  ln -s "%s/scripts/se" ~/.local/bin/se\n' "$CLAUDE_PLUGIN_ROOT"
   printf '(create ~/.local/bin and add it to PATH first if it does not exist yet)\n'
   printf 'Then run `rehash` (zsh) so open shells pick it up.\n'
 fi

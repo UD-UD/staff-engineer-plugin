@@ -1,12 +1,12 @@
 #!/bin/bash
-# Fixture-driven checks of every bin/se subcommand. Builds a throwaway git
+# Fixture-driven checks of every scripts/se subcommand. Builds a throwaway git
 # repo (+ one linked worktree) under mktemp, drives `se` against it, and
-# tears the fixture down again. Never modifies bin/se; only ever runs it.
+# tears the fixture down again. Never modifies scripts/se; only ever runs it.
 set -u
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
-se="$root/bin/se"
+se="$root/scripts/se"
 
 pass=0
 fail=0
@@ -223,6 +223,10 @@ touch -t 202601040000 "$attfeat/sess-gone.jsonl"
 out=$(cd "$main" && HOME="$atthome" SE_NO_PROMPT=1 "$se")
 assert_contains "a session naming a removed worktree stays where it is stored" \
   "$out" "cd $featreal && claude --resume sess-gone"
+# The age comes from the transcript's mtime, read with `stat`, whose flags
+# differ between BSD (macOS) and GNU (Linux, cloud sessions).
+printf '%s' "$out" | grep -Eq "claude --resume sess-gone +# [0-9]+[mhd] · Gone worktree"
+assert_true "a session's age reads as a number and a unit" "$?"
 
 rm -rf "$atthome"
 
@@ -576,6 +580,117 @@ git -C "$main" branch -D feat-p >/dev/null 2>&1
 git -C "$main" worktree remove "$featQ"
 git -C "$main" branch -D feat-q >/dev/null 2>&1
 
+# --- plans filed into docs/plan/archive/ at PR time -------------------------
+# The pr step moves a branch's plan into docs/plan/archive/ in its last commit,
+# so after the merge the plan is only there. The board, the unticked-items
+# anomaly and the teardown gate must all still find it.
+featR="$main/.claude/worktrees/feat-r"
+git -C "$main" worktree add -q -b feat-r "$featR" main
+mkdir -p "$featR/docs/plan/archive"
+printf '# plan\n\n## TODO\n- [x] 1. the work\n- [x] 2. the rest\n' > "$featR/docs/plan/archive/feat-r.md"
+git -C "$featR" add docs/plan/archive/feat-r.md
+git -C "$featR" commit -q -m "feat-r: plan, filed"
+git -C "$main" merge -q --no-ff -m "merge feat-r" feat-r >/dev/null
+# Left on the merge commit: only its finished plan tells it from a fresh branch.
+git -C "$featR" reset --hard main >/dev/null 2>&1
+featS="$main/.claude/worktrees/feat-s"
+git -C "$main" worktree add -q -b feat-s "$featS" main
+mkdir -p "$featS/docs/plan/archive"
+printf '# plan\n\n## TODO\n- [x] 1. the work\n- [ ] 2. browser tests\n' > "$featS/docs/plan/archive/feat-s.md"
+git -C "$featS" add docs/plan/archive/feat-s.md
+git -C "$featS" commit -q -m "feat-s: plan, filed"
+git -C "$main" merge -q --no-ff -m "merge feat-s" feat-s >/dev/null
+
+out=$(cd "$main" && SE_COLOR=never "$se" 2>&1)
+row=$(printf '%s\n' "$out" | grep '^feat-r ')
+case "$row" in
+  *" 2/2 "*) ok "board: an archived plan fills the TODO column" ;;
+  *) notok "board: an archived plan fills the TODO column (row: $row)" ;;
+esac
+assert_contains "board: a merged branch with an archived finished plan is offered for teardown" "$out" "se teardown feat-r"
+assert_contains "board: an archived plan's open items still raise the unticked anomaly" \
+  "$out" "feat-s — MERGED with 1 unticked plan item"
+out=$(cd "$main" && "$se" teardown feat-r 2>&1); rc=$?
+assert_exit "teardown: accepts a merged branch whose finished plan is archived" 0 "$rc"
+git -C "$main" worktree remove "$featS"
+git -C "$main" branch -D feat-s >/dev/null 2>&1
+
+# --- memory notes naming a torn-down branch ---------------------------------
+# The memory folder outlives the worktree, and its notes keep saying "in
+# flight" until someone updates them. Teardown names the notes to update.
+featT="$main/.claude/worktrees/feat-t"
+git -C "$main" worktree add -q -b feat-t "$featT" main
+mkdir -p "$featT/docs/plan"
+printf '# plan\n\n## TODO\n- [x] 1. the work\n' > "$featT/docs/plan/feat-t.md"
+git -C "$featT" add docs/plan/feat-t.md
+git -C "$featT" commit -q -m "feat-t: plan"
+git -C "$main" merge -q --no-ff -m "merge feat-t" feat-t >/dev/null
+tdhome=$(mktemp -d)
+# A folder name with `|` in it: the listing must print paths as data, never
+# splice them into a sed program (GNU sed's `e` flag runs commands).
+tdmem="$tdhome/mem|x"
+mkdir -p "$tdmem" "$tdhome/.claude"
+printf '{"autoMemoryDirectory": "~/mem|x"}\n' > "$tdhome/.claude/settings.json"
+printf -- '- [Feat T](feat-t-status.md) — feat-t in flight\n- [Other](other.md) — unrelated\n' > "$tdmem/MEMORY.md"
+printf 'Branch feat-t is in flight.\n' > "$tdmem/feat-t-status.md"
+printf 'Nothing to do with it.\n' > "$tdmem/other.md"
+printf 'We defeat-them first, then ship feat-tx.\n' > "$tdmem/lookalike.md"
+printf 'Lives in .claude/worktrees/feat-t until merged.\n' > "$tdmem/by-path.md"
+out=$(cd "$main" && HOME="$tdhome" "$se" teardown feat-t 2>&1); rc=$?
+assert_exit "teardown with memory notes still succeeds" 0 "$rc"
+assert_contains "teardown names the memory notes that mention the branch" "$out" "memory notes naming feat-t"
+assert_contains "teardown lists the note itself, by its full path" "$out" "  $tdmem/feat-t-status.md"
+assert_contains "teardown lists the index line too" "$out" "MEMORY.md"
+assert_not_contains "teardown leaves unrelated notes out" "$out" "other.md"
+assert_not_contains "teardown ignores the branch name inside other words" "$out" "lookalike.md"
+assert_contains "teardown finds a note naming the worktree by its path" "$out" "  $tdmem/by-path.md"
+assert_true "teardown changes no memory note" "$(grep -q 'in flight' "$tdmem/feat-t-status.md" && echo 0 || echo 1)"
+rm -rf "$tdhome"
+
+# --- finished plans that were never filed -----------------------------------
+# Plans for merged or deleted branches pile up in docs/plan/ beside the live
+# ones. `se plans` lists the ones the next PR files and the ones the owner has
+# to decide on; the board counts them. Nothing is ever moved by se itself.
+planrepo="$tmpdir/planrepo"
+mkdir -p "$planrepo/docs/plan"
+git -C "$planrepo" init -q -b main
+git -C "$planrepo" config user.email test@example.com
+git -C "$planrepo" config user.name Test
+printf 'Plans live here.\n' > "$planrepo/docs/plan/README.md"
+printf '# plan\n\n## TODO\n- [x] 1. done\n' > "$planrepo/docs/plan/gone-done.md"
+printf '# plan\n\n## TODO\n- [x] 1. done\n- [ ] 2. never finished\n' > "$planrepo/docs/plan/gone-open.md"
+git -C "$planrepo" add -A
+git -C "$planrepo" commit -q -m init
+git -C "$planrepo" checkout -q -b merged-x
+printf '# plan\n\n## TODO\n- [x] 1. done\n' > "$planrepo/docs/plan/merged-x.md"
+git -C "$planrepo" add -A
+git -C "$planrepo" commit -q -m "merged-x: work"
+git -C "$planrepo" checkout -q main
+git -C "$planrepo" merge -q --no-ff -m "merge merged-x" merged-x >/dev/null
+git -C "$planrepo" checkout -q -b live-y
+printf '# plan\n\n## TODO\n- [ ] 1. in progress\n' > "$planrepo/docs/plan/live-y.md"
+git -C "$planrepo" add -A
+git -C "$planrepo" commit -q -m "live-y: plan"
+git -C "$planrepo" checkout -q main
+git -C "$planrepo" merge -q --no-ff -m "merge live-y plan only" live-y >/dev/null
+git -C "$planrepo" checkout -q live-y
+printf 'more\n' > "$planrepo/wip.txt"
+git -C "$planrepo" add -A
+git -C "$planrepo" commit -q -m "live-y: more work"
+git -C "$planrepo" checkout -q main
+
+out=$(cd "$planrepo" && SE_COLOR=never "$se" plans 2>&1); rc=$?
+assert_exit "plans: exits 0" 0 "$rc"
+assert_contains "plans: a merged branch's finished plan is to be filed" "$out" "file  docs/plan/merged-x.md"
+assert_contains "plans: a deleted branch's finished plan is to be filed" "$out" "file  docs/plan/gone-done.md"
+assert_contains "plans: a deleted branch with open items is the owner's call" "$out" "ask   docs/plan/gone-open.md"
+assert_not_contains "plans: a live branch's plan stays" "$out" "live-y.md"
+assert_not_contains "plans: the folder's README is not a plan" "$out" "README.md"
+out=$(cd "$planrepo" && SE_COLOR=never SE_NO_PROMPT=1 "$se" 2>&1)
+assert_contains "board: counts the finished plans not filed" "$out" "2 finished plan(s) in docs/plan/ not filed"
+assert_contains "board: names the plan the owner has to decide on" \
+  "$out" "docs/plan/gone-open.md — its branch is gone with 1 open item(s)"
+
 # ============================================================ schema: env ==
 # required:true copy missing from main -> se env fails loudly.
 reqrepo="$tmpdir/reqrepo"
@@ -771,6 +886,103 @@ else
 fi
 rm -rf "$pickhome"
 
+# ================================================================ context =
+# What a session in this repo loads before any work starts: root CLAUDE.md and
+# what it @imports outside code, CLAUDE.local.md, rule notes with no paths:,
+# and the memory index — measured against Claude Code's own budgets (200
+# lines for CLAUDE.md; 200 lines or 25 KB for MEMORY.md, past which the rest
+# silently never loads).
+ctxrepo="$tmpdir/ctxrepo"
+mkdir -p "$ctxrepo/docs" "$ctxrepo/.claude/rules/area"
+git -C "$ctxrepo" init -q -b main
+ctxreal=$(cd "$ctxrepo" && pwd -P)
+{
+  printf '# Project\n'
+  printf 'See @docs/extra.md for more.\n'
+  printf 'Inline `@docs/inline.md` is code, not an import.\n'
+  printf '```bash\n@docs/incode.md\n```\n'
+  i=7; while [ "$i" -le 210 ]; do printf 'line %d\n' "$i"; i=$((i + 1)); done
+} > "$ctxrepo/CLAUDE.md"
+printf 'extra\nSee @nested.md\nthree\nfour\nfive\n' > "$ctxrepo/docs/extra.md"
+printf 'nested\n' > "$ctxrepo/docs/nested.md"
+printf 'never imported\n' > "$ctxrepo/docs/inline.md"
+printf 'never imported\n' > "$ctxrepo/docs/incode.md"
+printf -- '---\npaths:\n  - "src/**"\n---\nscoped rule\n' > "$ctxrepo/.claude/rules/scoped.md"
+printf '# area\nalways\n' > "$ctxrepo/.claude/rules/area/unscoped.md"
+printf 'local notes\n' > "$ctxrepo/CLAUDE.local.md"
+
+ctxhome=$(mktemp -d)
+ctxmem="$ctxhome/.claude/projects/$(printf '%s' "$ctxreal" | tr '/.' '--')/memory"
+mkdir -p "$ctxmem"
+printf -- '- [A](a.md) — a\n- [Gone](missing.md) — gone\n' > "$ctxmem/MEMORY.md"
+printf -- '---\nname: a\n---\nsee [[future-note]]\n' > "$ctxmem/a.md"
+printf 'orphan\n' > "$ctxmem/orphan.md"
+
+out=$(cd "$ctxrepo" && HOME="$ctxhome" SE_COLOR=never "$se" context 2>&1); rc=$?
+assert_exit "context: over budget and broken index exit 1" 1 "$rc"
+printf '%s\n' "$out" | grep -Eq '^  CLAUDE\.md +210 '
+assert_true "context: CLAUDE.md row shows its 210 lines" "$?"
+assert_contains "context: an @import outside code is counted" "$out" "@docs/extra.md"
+assert_contains "context: an import's own import resolves from its folder" "$out" "@docs/nested.md"
+assert_not_contains "context: an @path in inline code is not an import" "$out" "inline.md"
+assert_not_contains "context: an @path in a code block is not an import" "$out" "incode.md"
+assert_contains "context: CLAUDE.local.md is counted" "$out" "CLAUDE.local.md"
+assert_contains "context: a rule note with no paths: is counted" "$out" ".claude/rules/area/unscoped.md"
+assert_not_contains "context: a rule note scoped by paths: is not" "$out" ".claude/rules/scoped.md"
+assert_contains "context: memory index measured against its cutoff" "$out" "2 of 200"
+assert_contains "context: CLAUDE.md over 200 lines is a finding" "$out" "CLAUDE.md is 210 lines"
+assert_contains "context: unscoped rule is a finding" "$out" ".claude/rules/area/unscoped.md has no paths:"
+assert_contains "context: index line naming a missing note is a finding" \
+  "$out" "memory index line 2 points at missing.md, which does not exist"
+assert_contains "context: a note the index does not list is a finding" "$out" "memory note orphan.md is not listed"
+assert_not_contains "context: a listed note is not flagged" "$out" "memory note a.md"
+assert_not_contains "context: a [[link]] with no note yet is not flagged" "$out" "future-note"
+
+# The board carries the same findings, from the same function.
+out=$(cd "$ctxrepo" && HOME="$ctxhome" SE_COLOR=never SE_NO_PROMPT=1 "$se" 2>&1)
+assert_contains "board: one context summary line" "$out" "context: CLAUDE.md 210 lines · memory index 2/200 lines"
+assert_contains "board: context findings are anomalies" "$out" "! memory index line 2 points at missing.md"
+assert_contains "board: CLAUDE.md size is an anomaly" "$out" "! CLAUDE.md is 210 lines"
+
+# Past the memory cutoff, by lines and by bytes: the notes beyond it never load.
+cuthome=$(mktemp -d)
+cutmem="$cuthome/.claude/projects/$(printf '%s' "$ctxreal" | tr '/.' '--')/memory"
+mkdir -p "$cutmem"
+i=1; while [ "$i" -le 205 ]; do printf -- '- note %d\n' "$i"; i=$((i + 1)); done > "$cutmem/MEMORY.md"
+out=$(cd "$ctxrepo" && HOME="$cuthome" SE_COLOR=never "$se" context 2>&1)
+assert_contains "context: index past 200 lines is a finding" "$out" "memory index is 205 lines — past Claude Code's 200-line cutoff"
+python3 -c 'import sys; open(sys.argv[1], "w").write(("x" * 2700 + "\n") * 10)' "$cutmem/MEMORY.md"
+out=$(cd "$ctxrepo" && HOME="$cuthome" SE_COLOR=never "$se" context 2>&1); rc=$?
+assert_contains "context: index past 25 KB is a finding" "$out" "past Claude Code's 25 KB cutoff"
+assert_exit "context: past the memory cutoff exits 1" 1 "$rc"
+
+# autoMemoryDirectory moves the folder (user settings, ~ expanded).
+mkdir -p "$cuthome/elsewhere/mem"
+printf -- '- [X](nope.md)\n' > "$cuthome/elsewhere/mem/MEMORY.md"
+printf '{"autoMemoryDirectory": "~/elsewhere/mem"}\n' > "$cuthome/.claude/settings.json"
+out=$(cd "$ctxrepo" && HOME="$cuthome" SE_COLOR=never "$se" context 2>&1)
+assert_contains "context: autoMemoryDirectory is honoured" "$out" "points at nope.md"
+# A cloned repo's committed settings must not move it: Claude Code ignores the
+# key there, and so does se.
+mkdir -p "$cuthome/repo-mem"
+printf -- '- [R](repo-only.md)\n' > "$cuthome/repo-mem/MEMORY.md"
+printf '{"autoMemoryDirectory": "%s"}\n' "$cuthome/repo-mem" > "$ctxrepo/.claude/settings.json"
+out=$(cd "$ctxrepo" && HOME="$cuthome" SE_COLOR=never "$se" context 2>&1)
+assert_not_contains "context: committed project settings cannot move the memory folder" "$out" "repo-only.md"
+rm -f "$ctxrepo/.claude/settings.json"
+
+# A small CLAUDE.md, no memory folder: nothing to flag, exit 0.
+cleanctx="$tmpdir/cleanctx"
+mkdir -p "$cleanctx"
+git -C "$cleanctx" init -q -b main
+printf '# shim\nsee docs/\n' > "$cleanctx/CLAUDE.md"
+nomemhome=$(mktemp -d)
+out=$(cd "$cleanctx" && HOME="$nomemhome" SE_COLOR=never "$se" context 2>&1); rc=$?
+assert_exit "context: within budget exits 0" 0 "$rc"
+assert_not_contains "context: within budget has no findings" "$out" "Findings"
+assert_not_contains "context: no memory folder means no memory row" "$out" "memory index"
+rm -rf "$ctxhome" "$cuthome" "$nomemhome"
+
 # --- se codex: is the Codex CLI usable? ------------------------------------
 # A stub codex whose `login status` exit code is controlled by FAKE_LOGIN_RC,
 # and whose login output carries a marker that must never be echoed. The
@@ -803,6 +1015,22 @@ assert_not_contains "codex: never prints login status output" "$out" "secret-acc
 out=$(cd "$main" && PATH="$essbin" "$se" codex 2>&1); rc=$?
 assert_exit "codex: not installed exits 1" 1 "$rc"
 assert_true "codex: not installed prints exactly the not-installed line" "$([ "$out" = "codex: not installed" ] && echo 0 || echo 1)"
+
+# SE_CODEX=off silences every Codex offer, since skills offer only on
+# `codex: ready`. It wins even over a ready, logged-in CLI; anything but off or
+# ask fails closed.
+out=$(cd "$main" && PATH="$codexbin:$essbin" FAKE_LOGIN_RC=0 SE_CODEX=off "$se" codex 2>&1); rc=$?
+assert_exit "codex: SE_CODEX=off exits 1 even when ready" 1 "$rc"
+assert_true "codex: SE_CODEX=off prints exactly the off line" "$([ "$out" = "codex: off (SE_CODEX=off)" ] && echo 0 || echo 1)"
+out=$(cd "$main" && PATH="$essbin" SE_CODEX=off "$se" codex 2>&1); rc=$?
+assert_true "codex: SE_CODEX=off needs no codex CLI" "$([ "$rc" = 1 ] && [ "$out" = "codex: off (SE_CODEX=off)" ] && echo 0 || echo 1)"
+out=$(cd "$main" && PATH="$codexbin:$essbin" FAKE_LOGIN_RC=0 SE_CODEX=ask "$se" codex 2>&1); rc=$?
+assert_exit "codex: SE_CODEX=ask behaves as unset" 0 "$rc"
+assert_true "codex: SE_CODEX=ask still prints the ready line" "$([ "$out" = "codex: ready (codex-cli 0.160.0)" ] && echo 0 || echo 1)"
+out=$(cd "$main" && PATH="$codexbin:$essbin" FAKE_LOGIN_RC=0 SE_CODEX=sometimes "$se" codex 2>&1); rc=$?
+assert_exit "codex: an unknown SE_CODEX exits 1" 1 "$rc"
+assert_contains "codex: an unknown SE_CODEX says what is allowed" "$out" "SE_CODEX must be off or ask (got 'sometimes')"
+assert_not_contains "codex: an unknown SE_CODEX never reads as ready" "$out" "codex: ready"
 
 # Outside any git repo the verb must still work (it needs no repo state).
 nogit="$tmpdir/nogit"

@@ -31,19 +31,31 @@ what actually breaks — not on the length of your comment list.
    through.
 3. Hunt in priority order: correctness → silent failures → error handling →
    security → broken contracts (callers/tests depending on old behavior) →
-   SOLID violations (clear ones that hurt maintenance, not textbook purity)
+   docs drift (see below) → SOLID violations (clear ones that hurt maintenance, not textbook purity)
    → weak or weakened tests (tests that can't meaningfully fail; existing
    tests the diff loosened, skipped, or deleted) → over-engineering
    (single-use abstractions, speculative configurability, error handling for
    impossible scenarios) → non-surgical edits (changed lines that don't
    trace to the change's stated intent; orphaned imports/variables the
    change left behind) → dead code.
+   **Docs drift**: list what the diff removes or renames — files
+   (`git diff --name-status -M` over the same scope), commands (package
+   scripts, CLI verbs and flags, make targets), settings, environment
+   variables — and grep the living docs for each: README, `CLAUDE.md`,
+   `.claude/rules/`, `docs/architecture/`. Never `docs/plan/` or
+   `docs/decisions.md`: they record history. Report each leftover at its
+   `doc:line`. For a doc the diff edits, check every command it names
+   exists. When the diff touches `CLAUDE.md`, `CLAUDE.local.md` or
+   `.claude/rules/`, run `se context` (on PATH in sessions with the plugin)
+   and report what it flags.
 4. For each candidate finding, attempt to disprove it. Keep only survivors.
 5. Locate the plan for the branch under review: take the branch from
    `git branch --show-current` (or the head of the commit range the caller
    gave, if not on a branch tip). Try `docs/plan/<branch>.md` with `/`
    replaced by `-`, then the fully flattened form — every character outside
-   `[A-Za-z0-9._-]` replaced by `-`. If the caller named a plan path
+   `[A-Za-z0-9._-]` replaced by `-` — each first in `docs/plan/`, then in
+   `docs/plan/archive/`, where the PR step files a plan in the branch's
+   last commit. If the caller named a plan path
    directly, use that instead of guessing. If none of these exist, there is
    no plan to check conformance against.
 

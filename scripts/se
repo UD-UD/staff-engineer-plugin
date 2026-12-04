@@ -5,7 +5,7 @@
 # ~/.claude/projects session transcripts), so it is correct after a reboot.
 # Live claude processes are an optional overlay, never the source of truth.
 #
-# usage: se [status|env|baseline|teardown <name>|debt|codex|help]
+# usage: se [status|env|baseline|teardown <name>|debt|context|plans|codex|help]
 #
 #   SE_COLOR=auto|always|never
 #                     color the output; auto (default) colors only when
@@ -39,15 +39,30 @@
 #   debt              scan for `se-debt: <ceiling>, <trigger>` markers in
 #                     comments; report file:line + text, flag ones missing
 #                     a trigger, and print a summary. Exit 0 always.
+#   context           what a session here loads before any work: CLAUDE.md
+#                     and its @imports, CLAUDE.local.md, rule notes with no
+#                     paths:, the memory index — against Claude Code's limits
+#                     (CLAUDE.md 200 lines; MEMORY.md 200 lines / 25 KB, past
+#                     which the rest never loads) — plus memory-index lines
+#                     naming missing notes and notes the index omits. Exit 1
+#                     when anything is over a limit or broken. The board shows
+#                     a one-line summary and the same findings.
+#   plans             plans in docs/plan/ whose work is over: `file` for a
+#                     finished plan whose branch merged or is gone (the next
+#                     PR moves it to docs/plan/archive/), `ask` for one left
+#                     with open items (the owner decides). Moves nothing.
 #   codex             is the Codex CLI usable? Prints `codex: ready (<version>)`
 #                     and exits 0; `codex: not installed` or `codex: installed
 #                     but not logged in — run codex login` and exits 1. Needs
 #                     no git repo; never prints the login status output.
+#                     SE_CODEX=off (in settings `env`) prints `codex: off` and
+#                     exits 1 without looking, so no skill offers Codex;
+#                     unset or `ask` is the default; anything else exits 1.
 #   help              this text
 set -u
 
 case "${1:-status}" in
-  status|env|baseline|teardown|debt|codex) ;;
+  status|env|baseline|teardown|debt|context|plans|codex) ;;
   help|-h|--help)
     # From line 2 to the first line that is not a comment, minus that line —
     # the usage block defines its own end, so editing it never silently
@@ -80,6 +95,12 @@ else
 fi
 
 cmd_codex() {
+  # One switch for every Codex offer: skills offer only on `codex: ready`.
+  case "${SE_CODEX:-ask}" in
+    ask) ;;
+    off) echo "codex: off (SE_CODEX=off)"; return 1 ;;
+    *) echo "se codex: SE_CODEX must be off or ask (got '${SE_CODEX}')" >&2; return 1 ;;
+  esac
   if ! command -v codex >/dev/null 2>&1; then
     echo "codex: not installed"
     return 1
@@ -114,7 +135,10 @@ fi
 
 now=$(date +%s)
 
-mtime_epoch() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null; }
+# GNU form first: GNU stat reads BSD's `-f %m` as "file system of the files
+# `%m` and $1", prints that and fails, so the fallback's number would land
+# after it. BSD stat rejects `-c` without printing anything.
+mtime_epoch() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
 
 rel_age() { # epoch -> 5m / 3h / 2d
   local diff=$(( now - ${1:-0} ))
@@ -311,12 +335,15 @@ is_branch_merged() {
 # docs/plan/<branch>.md, but a branch carries characters a filename should not
 # — Claude Code's own worktrees produce a `+` — so try the exact name, then
 # the flattened one, then "there is exactly one plan here".
+# The pr step files a plan into docs/plan/archive/ in the branch's last
+# commit, so a merged branch's plan is usually found there.
 plan_file_named() { # checkout-path branch -> path named for THIS branch, or nothing
-  local p=$1 b=$2 try
-  try="$p/docs/plan/$(printf '%s' "$b" | tr '/' '-').md"
-  [ -f "$try" ] && { printf '%s' "$try"; return 0; }
-  try="$p/docs/plan/$(printf '%s' "$b" | sed 's/[^A-Za-z0-9._-]/-/g').md"
-  [ -f "$try" ] && printf '%s' "$try"
+  local p=$1 b=$2 dir name
+  for dir in "$p/docs/plan" "$p/docs/plan/archive"; do
+    for name in "$(printf '%s' "$b" | tr '/' '-')" "$(printf '%s' "$b" | sed 's/[^A-Za-z0-9._-]/-/g')"; do
+      [ -f "$dir/$name.md" ] && { printf '%s' "$dir/$name.md"; return 0; }
+    done
+  done
   return 0
 }
 
@@ -368,6 +395,227 @@ while IFS= read -r line; do
   esac
 done < <(git -C "$root" worktree list --porcelain)
 main_checkout=${paths[0]:-$root}
+
+# The memory folder Claude Code uses for this repo (it may not exist). Every
+# worktree shares one, under the main checkout's project folder, unless
+# autoMemoryDirectory moves it — read from local, then user settings. Never
+# from the committed .claude/settings.json: Claude Code ignores it there "for
+# security", since a cloned repo could point memory anywhere.
+memory_dir() {
+  local custom
+  custom=$(python3 - "$root" "${HOME:-}" <<'PY'
+import json, os, sys
+root, home = sys.argv[1], sys.argv[2]
+for f in (os.path.join(root, ".claude", "settings.local.json"),
+          os.path.join(home, ".claude", "settings.json")):
+    try:
+        d = json.load(open(f)).get("autoMemoryDirectory")
+    except Exception:
+        d = None
+    if d:
+        print(os.path.join(home, d[2:]) if d.startswith("~/") else os.path.normpath(os.path.join(root, d)))
+        break
+PY
+)
+  if [ -n "$custom" ]; then printf '%s' "$custom"; else printf '%s/memory' "$(session_dir "$main_checkout")"; fi
+}
+
+# Plans in docs/plan/ whose work is over, one `file|ask<TAB>path<TAB>why` line
+# each: `file` when the branch merged (or is gone) and nothing is left open,
+# `ask` when items are still open. A branch with a worktree is skipped — the
+# board's per-worktree lines already cover it, and the pr step files its own
+# plan. Only local branches count: one that exists only on a remote reads as
+# gone, which at worst lists a plan a PR then shows the owner.
+plan_backlog() {
+  local dir="$root/docs/plan" f name br b open ticked why wt k
+  [ -d "$dir" ] || return 0
+  # Every branch's two file names (slashes flattened; every unsafe character
+  # flattened), worked out in one pass: per-plan, per-branch subshells cost
+  # seconds in a repo with a backlog of plans.
+  local names slash flat
+  names=$(git -C "$root" for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null |
+    awk '{ s = $0; gsub("/", "-", s); f = $0; gsub(/[^A-Za-z0-9._-]/, "-", f); print s "\t" f "\t" $0 }')
+  for f in "$dir"/*.md; do
+    [ -f "$f" ] || continue
+    name=$(basename "$f" .md)
+    case "$name" in [Rr][Ee][Aa][Dd][Mm][Ee]) continue ;; esac
+    br=""
+    while IFS=$'\t' read -r slash flat b; do
+      if [ -n "$b" ] && { [ "$slash" = "$name" ] || [ "$flat" = "$name" ]; }; then
+        br=$b; break
+      fi
+    done <<< "$names"
+    open=$(grep -cE '^[[:space:]]*- \[ \]' "$f")
+    ticked=$(grep -cE '^[[:space:]]*- \[x\]' "$f")
+    if [ -n "$br" ]; then
+      wt=""
+      for ((k = 0; k < ${#branches[@]}; k++)); do [ "${branches[$k]}" = "$br" ] && wt=1; done
+      [ -z "$wt" ] || continue
+      if is_branch_merged "$br" || { is_merged "$br" && [ "$open" = 0 ] && [ "$ticked" != 0 ]; }; then
+        why="its branch $br merged"
+      else
+        continue
+      fi
+    else
+      why="its branch is gone"
+    fi
+    if [ "$open" = 0 ]; then
+      printf 'file\t%s\t%s\n' "docs/plan/$name.md" "$why"
+    else
+      printf 'ask\t%s\t%s with %d open item(s)\n' "docs/plan/$name.md" "$why" "$open"
+    fi
+  done
+}
+
+# What a session in this checkout loads at start, measured once for both
+# `se context` and the board so the two never disagree. One record per line:
+#   ROW  <depth> <label> <lines> <size> [note]   a file that loads
+#   FIND <red|yellow> <fails 0|1> <message>      something to act on
+#   SUM  <text>                                  the board's one-liner
+context_report() {
+  python3 - "$root" "$(memory_dir)" "${HOME:-}" <<'PY'
+import os, re, sys
+
+root, mem, home = sys.argv[1], sys.argv[2], sys.argv[3]
+CLAUDE_MD_LINES, MEM_LINES, MEM_BYTES = 200, 200, 25 * 1024
+IMPORT = re.compile(r'(?:^|\s)@((?:[^\s\\]|\\ )+)')
+FENCE = re.compile(r'^\s*(```|~~~)')
+INLINE = re.compile(r'`[^`]*`')
+LINK = re.compile(r'\[[^\]]*\]\(([^)\s]+)')
+
+
+def emit(*fields):
+    print("\t".join(str(f).replace("\t", " ").replace("\n", " ") for f in fields))
+
+
+def measure(path):
+    with open(path, "rb") as fh:
+        data = fh.read()
+    text = data.decode("utf-8", "replace")
+    return text, len(text.splitlines()), len(data)
+
+
+def size(n):
+    return "%d B" % n if n < 1024 else "%.1f KB" % (n / 1024.0)
+
+
+def label(path):
+    rel = os.path.relpath(path, root)
+    if not rel.startswith(".."):
+        return rel
+    if home and path.startswith(home + os.sep):
+        return "~" + path[len(home):]
+    return path
+
+
+def expand(raw, base):
+    if raw.startswith("~/"):
+        return os.path.join(home, raw[2:])
+    return os.path.normpath(os.path.join(base, raw))
+
+
+def imports(path, text):
+    found, in_code = [], False
+    for line in text.splitlines():
+        if FENCE.match(line):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        for m in IMPORT.finditer(INLINE.sub("", line)):
+            target = expand(m.group(1).replace("\\ ", " "), os.path.dirname(path))
+            if os.path.isfile(target):
+                found.append(target)
+    return found
+
+
+seen = set()
+
+
+def walk(path, depth, note=""):
+    real = os.path.realpath(path)
+    if real in seen:
+        return
+    seen.add(real)
+    text, lines, nbytes = measure(path)
+    emit("ROW", depth, ("@" if depth else "") + label(path), lines, size(nbytes), note)
+    if depth < 4:  # Claude Code follows imports four hops deep
+        for target in imports(path, text):
+            walk(target, depth + 1)
+
+
+def scoped(path):
+    text = measure(path)[0]
+    if not text.startswith("---"):
+        return False
+    front = text.split("\n---", 1)[0]
+    return any(re.match(r'^paths\s*:', l) for l in front.splitlines()[1:])
+
+
+summary, finds = [], []
+
+for name in ("CLAUDE.md", os.path.join(".claude", "CLAUDE.md")):
+    p = os.path.join(root, name)
+    if not os.path.isfile(p):
+        continue
+    lines = measure(p)[1]
+    over = lines > CLAUDE_MD_LINES
+    walk(p, 0, "over %d lines" % CLAUDE_MD_LINES if over else "")
+    summary.append("%s %d lines" % (name, lines))
+    if over:
+        finds.append(("yellow", 1, "%s is %d lines — Claude Code warns past %d; move area sections "
+                      "into .claude/rules/<area>.md with paths:" % (name, lines, CLAUDE_MD_LINES)))
+
+local = os.path.join(root, "CLAUDE.local.md")
+if os.path.isfile(local):
+    walk(local, 0)
+
+unscoped = []
+for dirpath, dirs, files in os.walk(os.path.join(root, ".claude", "rules")):
+    dirs.sort()
+    for f in sorted(files):
+        p = os.path.join(dirpath, f)
+        if f.endswith(".md") and not scoped(p):
+            unscoped.append(p)
+            walk(p, 0, "no paths:")
+            finds.append(("yellow", 0, "%s has no paths: — it loads in every session" % label(p)))
+
+index = os.path.join(mem, "MEMORY.md")
+if os.path.isfile(index):
+    text, lines, nbytes = measure(index)
+    emit("ROW", 0, "memory index (MEMORY.md)", "%d of %d" % (lines, MEM_LINES),
+         "%s of 25 KB" % size(nbytes))
+    summary.append("memory index %d/%d lines, %.1f/25 KB" % (lines, MEM_LINES, nbytes / 1024.0))
+    if lines > MEM_LINES:
+        finds.append(("red", 1, "memory index is %d lines — past Claude Code's %d-line cutoff, so "
+                      "the notes listed after line %d never load" % (lines, MEM_LINES, MEM_LINES)))
+    if nbytes > MEM_BYTES:
+        finds.append(("red", 1, "memory index is %s — past Claude Code's 25 KB cutoff, so the notes "
+                      "listed after it never load" % size(nbytes)))
+    listed = set()
+    for n, line in enumerate(text.splitlines(), 1):
+        for m in LINK.finditer(line):
+            target = m.group(1).split("#")[0]
+            if not target or re.match(r'^[a-z]+:', target):
+                continue
+            listed.add(os.path.normpath(os.path.join(mem, target)))
+            if not os.path.exists(os.path.join(mem, target)):
+                finds.append(("red", 1, "memory index line %d points at %s, which does not exist"
+                              % (n, target)))
+    for f in sorted(os.listdir(mem)):
+        p = os.path.normpath(os.path.join(mem, f))
+        if f.endswith(".md") and f != "MEMORY.md" and os.path.isfile(p) and p not in listed:
+            finds.append(("yellow", 0, "memory note %s is not listed in MEMORY.md, so no session "
+                          "is told it exists" % f))
+
+if unscoped:
+    summary.append("%d rule note(s) with no paths:" % len(unscoped))
+for level, fails, message in finds:
+    emit("FIND", level, fails, message)
+if summary:
+    emit("SUM", " · ".join(summary))
+PY
+}
 
 # Launch Claude Code for one resume-menu row. n: 1-based index into the
 # resume_* arrays cmd_status built, already in display order. mode: "join"
@@ -424,8 +672,12 @@ except Exception:
   fi
   is_running() { printf '%s\n' "$running_cwds" | grep -qFx "$1"; }
 
-  printf '%sse · repo: %s · base: %s · %d worktree(s)%s\n\n' \
+  printf '%sse · repo: %s · base: %s · %d worktree(s)%s\n' \
     "$C_BOLD" "$(basename "$root")" "$base" "${#paths[@]}" "$C_RESET"
+  context=$(context_report)
+  ctx_summary=$(printf '%s\n' "$context" | sed -n 's/^SUM	//p')
+  [ -n "$ctx_summary" ] && printf '%scontext: %s%s\n' "$C_DIM" "$ctx_summary" "$C_RESET"
+  printf '\n'
   printf -v hdrrow '%-26s %-14s %-6s %-32s %s' "BRANCH" "GIT" "TODO" "NEXT STEP" "LAST SESSION"
   printf '%s%s%s\n' "$C_DIM" "$hdrrow" "$C_RESET"
 
@@ -554,13 +806,25 @@ except Exception:
     fi
   done
 
+  while IFS=$'\t' read -r kind level fails message; do
+    [ "$kind" = "FIND" ] && anomalies+=("$message")
+  done <<< "$context"
+
+  backlog=$(plan_backlog)
+  to_file=$(printf '%s\n' "$backlog" | grep -c '^file	')
+  [ "$to_file" -gt 0 ] && anomalies+=("$to_file finished plan(s) in docs/plan/ not filed → the next /se:pr moves them to docs/plan/archive/ (\`se plans\` lists them)")
+  while IFS=$'\t' read -r action rel why; do
+    [ "$action" = "ask" ] && anomalies+=("$rel — $why: you decide whether it is done")
+  done <<< "$backlog"
+
   if [ "${#anomalies[@]}" -gt 0 ]; then
     printf '\n%sAnomalies:%s\n' "$C_BOLD" "$C_RESET"
     for ((i = 0; i < ${#anomalies[@]}; i++)); do
-      # Red for anything about losing work, yellow for every other anomaly.
+      # Red for anything about losing work — including memory notes that
+      # silently never load — yellow for every other anomaly.
       acolor="$C_YELLOW"
       case "${anomalies[$i]}" in
-        *"uncommitted file(s)"*|*"unticked plan item(s)"*) acolor="$C_RED" ;;
+        *"uncommitted file(s)"*|*"unticked plan item(s)"*|*"never load"*|*"which does not exist"*) acolor="$C_RED" ;;
       esac
       printf '  %s! %s%s\n' "$acolor" "${anomalies[$i]}" "$C_RESET"
     done
@@ -1011,6 +1275,20 @@ cmd_teardown() {
   git -C "$main_checkout" worktree prune
   printf '%sworktree pruned%s\n' "$C_GREEN" "$C_RESET"
 
+  # Memory notes outlive the worktree and keep calling the work "in flight".
+  # Name them; updating is judgement, so it is left to the caller.
+  mem=$(memory_dir)
+  if [ -d "$mem" ]; then
+    # Whole words only, and the worktree by its path: a bare `ui` would
+    # otherwise list every note that says "build" or "guide".
+    notes=$(cd "$mem" && grep -l -w -F -e "$branch" -e "worktrees/$name" -- *.md 2>/dev/null)
+    if [ -n "$notes" ]; then
+      printf '\n%smemory notes naming %s — mark each finished (merged, date, PR) and move its index line out of any "in flight" group; delete nothing without asking:%s\n' \
+        "$C_YELLOW" "$branch" "$C_RESET"
+      while IFS= read -r note; do printf '  %s/%s\n' "$mem" "$note"; done <<< "$notes"
+    fi
+  fi
+
   exit 0
 }
 
@@ -1051,10 +1329,53 @@ cmd_debt() {
   exit 0
 }
 
+cmd_plans() {
+  local backlog action rel why
+  backlog=$(plan_backlog)
+  if [ -z "$backlog" ]; then
+    printf '%sNo finished plans waiting in docs/plan/.%s\n' "$C_GREEN" "$C_RESET"
+    exit 0
+  fi
+  while IFS=$'\t' read -r action rel why; do
+    printf '%-5s %s  %s(%s)%s\n' "$action" "$rel" "$C_DIM" "$why" "$C_RESET"
+  done <<< "$backlog"
+  exit 0
+}
+
+cmd_context() {
+  local report kind a b c d e fails=0 rows=0 indent cell color
+  report=$(context_report)
+  printf '%sse context · %s · loaded at every session start%s\n\n' "$C_BOLD" "$(basename "$root")" "$C_RESET"
+  printf -v cell '%-46s %10s %16s' "FILE" "LINES" "SIZE"
+  printf '  %s%s%s\n' "$C_DIM" "$cell" "$C_RESET"
+  while IFS=$'\t' read -r kind a b c d e; do
+    [ "$kind" = "ROW" ] || continue
+    rows=$((rows + 1))
+    printf -v indent '%*s' $((a * 2)) ''
+    printf -v cell '%-46s %10s %16s' "$indent$b" "$c" "$d"
+    if [ -n "$e" ]; then printf '  %s  %s%s%s\n' "$cell" "$C_YELLOW" "$e" "$C_RESET"; else printf '  %s\n' "$cell"; fi
+  done <<< "$report"
+  [ "$rows" -gt 0 ] || printf '  nothing from this repo loads at session start\n'
+
+  if printf '%s\n' "$report" | grep -q '^FIND'; then
+    printf '\n%sFindings:%s\n' "$C_BOLD" "$C_RESET"
+    while IFS=$'\t' read -r kind a b c; do
+      [ "$kind" = "FIND" ] || continue
+      color=$C_YELLOW
+      [ "$a" = "red" ] && color=$C_RED
+      [ "$b" = "1" ] && fails=1
+      printf '  %s! %s%s\n' "$color" "$c" "$C_RESET"
+    done <<< "$report"
+  fi
+  exit "$fails"
+}
+
 case "${1:-status}" in
   status)   cmd_status ;;
   env)      cmd_env ;;
   baseline) cmd_baseline ;;
   teardown) cmd_teardown "${2:-}" ;;
   debt)     cmd_debt ;;
+  context)  cmd_context ;;
+  plans)    cmd_plans ;;
 esac

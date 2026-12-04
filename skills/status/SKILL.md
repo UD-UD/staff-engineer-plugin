@@ -8,9 +8,10 @@ description: Status - "where was I", "what's in flight", "resume work", "which w
 The board is deterministic — never re-derive by hand what the script prints.
 
 1. Run `se` (on PATH when the plugin is installed; fallback:
-   `"${CLAUDE_PLUGIN_ROOT}/bin/se"`). Show its output to the user verbatim.
-2. Everything it prints comes from durable on-disk state (git, `docs/plan/`
-   TODO checklists, session transcripts under `~/.claude/projects/`), so it
+   `"${CLAUDE_PLUGIN_ROOT}/scripts/se"`). Show its output to the user verbatim.
+2. Everything it prints comes from durable on-disk state (git, TODO
+   checklists in `docs/plan/` and `docs/plan/archive/`, session transcripts
+   and the memory folder under `~/.claude/projects/`), so it
    is correct even right after a reboot. The `● running` markers are a live
    overlay only.
 3. Your job is what the script can't do — act on its anomaly lines when the
@@ -22,6 +23,12 @@ The board is deterministic — never re-derive by hand what the script prints.
      before the teardown, never after, since the merged plan file is the
      record of what was built.
    - no plan file → offer `/se:plan`.
+   - `context:` findings (a `CLAUDE.md` past 200 lines, a memory index past
+     its cutoff, index lines naming missing notes, notes the index omits) →
+     `se context` shows the detail; propose the fix, change nothing unasked.
+   - finished plans not filed → nothing to do now: the next `/se:pr` files
+     them. A plan whose branch is gone with open items → ask the user
+     whether it is done; never move or tick it on a guess.
    - stale worktrees → ask if abandoned; never tear down on your own.
    - a dirty worktree with no saved session → its sessions may live under a
      different encoded dir (path was moved/renamed, or sessions were started

@@ -34,7 +34,7 @@ well.
 ### 3. Offer a sin check (+ Codex)
 
 Offer an adversarial pass in one line: "Want me to check this branch for
-sins before the PR?" When `"${CLAUDE_PLUGIN_ROOT}/bin/se" codex` prints
+sins before the PR?" When `"${CLAUDE_PLUGIN_ROOT}/scripts/se" codex` prints
 `codex: ready` and `git status --porcelain` is empty, make it the one
 combined offer instead: "Check this branch for sins? (+ Codex second
 opinion — Codex/OpenAI gets the diff and can read any file in this repo,
@@ -100,12 +100,26 @@ reviewer can skim them.
 
 **Done when:** the reviewer knows where to look first and what to skim.
 
-### 6. Open it
+### 6. File the plans, then open it
 
-Opening a PR is outward-facing and is its own stage gate: show the title and
-body, and **wait for the user's go-ahead** before creating it. Then use the
-`gh` CLI when available. Target the project's default base branch unless told
-otherwise. Open as a draft when the work is explicitly work-in-progress;
-otherwise ready-for-review.
+Opening a PR is outward-facing and is its own stage gate: show the title,
+the body, and the plans this PR will file (below), and **wait for the user's
+go-ahead** before creating it. Then:
 
-**Done when:** the user has said go and `gh pr view` shows the PR.
+1. **File the plans** in the branch's last commit, so `docs/plan/` keeps
+   only live plans and nothing is ever committed to main for it. Move the
+   branch's own plan (`docs/plan/<branch>.md`, the name the `plan` skill
+   gave it) and every `file` line of `"${CLAUDE_PLUGIN_ROOT}/scripts/se"
+   plans` — finished plans whose branch merged or is gone — into
+   `docs/plan/archive/` with `git mv` (create the folder first), and commit
+   them alone: `docs: file finished plans into docs/plan/archive/`. An
+   `ask` line (a plan left with open items) is shown to the user, never
+   moved. Plans are filed, never deleted, and stay editable in the archive;
+   the board, the teardown gate and reviewers read them there.
+2. Push, and open the PR with the `gh` CLI when available. Target the
+   project's default base branch unless told otherwise. Open as a draft
+   when the work is explicitly work-in-progress; otherwise
+   ready-for-review.
+
+**Done when:** the user has said go, the plans are filed in the branch's
+last commit, and `gh pr view` shows the PR.

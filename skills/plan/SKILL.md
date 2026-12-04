@@ -105,7 +105,7 @@ this plan for sins before you approve?" On yes, call the Skill tool with
 `"check-sins"` in plan mode; sins the user chooses to act on revise the plan,
 which is presented again. Skipping it is a normal answer, not a warning.
 
-When `"${CLAUDE_PLUGIN_ROOT}/bin/se" codex` — the plugin's own copy, not
+When `"${CLAUDE_PLUGIN_ROOT}/scripts/se" codex` — the plugin's own copy, not
 whatever `se` is on PATH, which can be an older checkout that has no
 `codex` verb — prints `codex: ready`, make it one combined offer instead:
 "Check this plan for sins? (+ Codex second opinion — Codex/OpenAI gets the

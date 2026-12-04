@@ -10,7 +10,8 @@ Every project is self-contained in its directory:
 
 ```
 <project>/
-├── CLAUDE.md              # thin shim: summary + pointers into docs/
+├── CLAUDE.md              # thin shim: summary + pointers into docs/ (≤ 200 lines)
+├── .claude/rules/         # area notes, each loaded only when its paths: match
 ├── scratchpad/            # gitignored agent sandbox
 ├── docs/
 │   ├── architecture/      # complete overview: data flow, control flow, mappings
@@ -22,6 +23,23 @@ Every project is self-contained in its directory:
 
 ## What each piece is for
 
+- **`CLAUDE.md`** — loaded whole at the start of every session, so it holds
+  only what every session needs: a summary, pointers, ground rules. Claude
+  Code warns past 200 lines; nothing else pushes back, which is how one se
+  project's grew to 1,500.
+- **`.claude/rules/<area>.md`** — knowledge needed only when working in one
+  area (a service, the database, the UI). Claude Code loads a note when a file
+  matching its `paths:` list is read or edited, and a note with no `paths:`
+  loads in every session. Write the frontmatter in this one shape — the
+  context-budget test trusts no other:
+
+  ```markdown
+  ---
+  paths:
+    - "src/db/**"
+    - "migrations/**"
+  ---
+  ```
 - **`scratchpad/`** — the sandbox for agents: intermediate files, throwaway
   scripts, captured baselines, analysis output, and generated artifact pages
   (`scratchpad/artifacts/` — where the `explainer` agent writes the HTML it
@@ -54,6 +72,8 @@ Every project is self-contained in its directory:
   not at the end of the project.
 - **`docs/plan/`** — implementation plans only, one file per worktree, named
   after the branch (`docs/plan/feature-sync.md`). Nothing else lives here.
+  Each PR's last commit files its finished plan into `docs/plan/archive/`
+  (`pr` skill), so `docs/plan/` holds live plans only.
 
 ## Scaffolding steps
 
@@ -65,9 +85,13 @@ without asking.
    and `docs/plan/` stating their purpose. Worktrees live inside the repo at
    `.claude/worktrees/`, so make sure it's ignored: if
    `git check-ignore -q .claude/worktrees` fails, append `.claude/worktrees/`
-   to `.git/info/exclude`.
+   to `.git/info/exclude`. If `.gitignore` ignores `.claude/` as a whole,
+   rewrite that line as `.claude/*` followed by `!.claude/rules/` and
+   `!.claude/settings.json` — git cannot re-include a file under an ignored
+   directory, so the area notes would never be committed.
    Done when: the four directories exist, `git check-ignore -q scratchpad`
-   and `git check-ignore -q .claude/worktrees` both succeed.
+   and `git check-ignore -q .claude/worktrees` both succeed, and
+   `git check-ignore -q .claude/rules/x.md` fails.
 2. Start `docs/decisions.md` with the entry format:
 
    ```markdown
@@ -101,6 +125,10 @@ without asking.
    - Agent sandbox (gitignored): `scratchpad/`
    - Dev environment & worktree isolation: `docs/architecture/dev-environment.md`
 
+   ## Area notes, loaded on demand
+   Each loads when a file matching its `paths:` is read or edited.
+   - `.claude/rules/<area>.md` — <what it covers>
+
    ## Ground rules (agents: follow without being asked)
    This project runs on the `se` plugin workflow. Invoke these skills at the
    right moment — don't wait for the user to type them:
@@ -118,13 +146,27 @@ without asking.
    - Record decisions in `docs/decisions.md` as they are made.
    - Present plans, reviews, and explanations in plain English (the
      `explainer` agent publishes them as artifact pages).
-   - Keep this file a thin shim — details belong in `docs/`.
+   - Keep this file a thin shim under 200 lines — details belong in
+     `docs/`, area knowledge in `.claude/rules/<area>.md`.
    ```
 
    Done when: `CLAUDE.md` at the project root matches the shim template,
    with every pointer resolving to a real file.
 
-4. For an existing project, run the full adoption pass below instead of
+4. Put the context budget under the project's own tests, so CI catches the
+   drift no reviewer is watching for. Copy
+   `${CLAUDE_PLUGIN_ROOT}/skills/setup/templates/context-budget.test.mjs`
+   next to the project's other tests and add it to the suite CI runs (it is
+   plain `node --test`, no dependencies, Node ≥ 22.2). It fails when the
+   root `CLAUDE.md` passes 200 lines or @-imports anything, when a rule note
+   has no valid `paths:` or a glob matching no file, when the root does not
+   list a rule note, and when a living doc (README, `CLAUDE.md`, rule notes,
+   `docs/architecture/`) links to a path that does not exist. A project
+   without Node writes the same checks in its own test runner.
+   Done when: the project's suite runs the check and it passes — or fails
+   only on a fat `CLAUDE.md`, which adoption step 4 slims.
+
+5. For an existing project, run the full adoption pass below instead of
    just scaffolding.
    Done when: the adoption pass (steps 1-7 below) has been run to
    completion, or the user has explicitly deferred it.
@@ -138,7 +180,9 @@ has seen the list and approved it. The order matters.
 
 - Run `se` for the worktree and session picture; `git worktree list`,
   `git status`.
-- Inventory: CLAUDE.md size and content, what `docs/` already holds,
+- Inventory: `"${CLAUDE_PLUGIN_ROOT}/scripts/se" context` for what loads at
+  every session start (CLAUDE.md, imports, unscoped rule notes, the memory
+  index) and what is over a limit; then CLAUDE.md content, what `docs/` already holds,
   `.gitignore`, and how dev/test actually runs (package.json scripts,
   Makefile, compose files).
 - Present the findings in three groups: worktrees to triage, layout gaps,
@@ -183,14 +227,18 @@ not duplicated) and `docs/decisions.md` has its first entry.
 
 ### 4. Slim the CLAUDE.md
 
-A fat CLAUDE.md (hundreds of lines) migrates: split its content into
-`docs/architecture/` files by topic, then replace it with the thin shim
-(template above) pointing at the new homes. Show the mapping — old section
-→ new file — and get approval before moving. Content is **moved, never
+A fat CLAUDE.md (over 200 lines) migrates. Each section goes to one home:
+knowledge needed only when working in one area → `.claude/rules/<area>.md`
+with a `paths:` list naming that area's files; the project-wide picture →
+`docs/architecture/`; anything every session truly needs stays in the shim.
+Then replace the file with the thin shim (template above), listing every
+area note. Links copied into a rule note were written for the repo root —
+rewrite them relative to `.claude/rules/`. Show the mapping — old section →
+new file — and get approval before moving. Content is **moved, never
 dropped**.
 
-Done when: `CLAUDE.md` matches the thin shim template and every section of
-the old fat file has a named new home under `docs/`.
+Done when: `CLAUDE.md` matches the thin shim template, every section of the
+old fat file has a named new home, and the context-budget test passes.
 
 ### 5. Seed the machine-readable setup
 
@@ -226,5 +274,6 @@ the adoption itself has landed as a merged PR from its own branch.
 ## Keeping it alive
 
 Whenever structure, data flow, or dev-environment behavior changes, update
-the affected `docs/architecture/` file and, if pointers changed, the
-`CLAUDE.md` shim — in the same change, not "later".
+the affected `docs/architecture/` file or area note and, if pointers
+changed, the `CLAUDE.md` shim — in the same change, not "later". The board's
+`context:` line and `se context` show the start-up load as it drifts.
