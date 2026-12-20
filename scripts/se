@@ -5,7 +5,7 @@
 # ~/.claude/projects session transcripts), so it is correct after a reboot.
 # Live claude processes are an optional overlay, never the source of truth.
 #
-# usage: se [status|env|baseline|teardown <name>|debt|context|plans|handoff|pickup|codex|help]
+# usage: se [status|env|baseline|teardown <name> [<name> …]|debt|context|plans|handoff|pickup|codex|help]
 #
 #   SE_COLOR=auto|always|never
 #                     color the output; auto (default) colors only when
@@ -33,9 +33,14 @@
 #   baseline          run worktree.json's baseline commands, record
 #                     PASS/FAIL + duration + output tail to
 #                     scratchpad/baseline.md
-#   teardown <name>   remove .claude/worktrees/<name> once merged, clean, and
+#   teardown <name> [<name> …]
+#                     remove .claude/worktrees/<name> once merged, clean, and
 #                     free of irreplaceable files: preDelete hooks, worktree
-#                     remove, branch -d, prune. No force flag exists.
+#                     remove, ancestor check + branch -D, prune. No force
+#                     flag exists. worktree.json `backup` lists gitignored
+#                     files/dirs to copy (verified) into backupDir (default
+#                     scratchpad/worktree-backups in the main checkout)
+#                     before removal, instead of refusing over them.
 #   debt              scan for `se-debt: <ceiling>, <trigger>` markers in
 #                     comments; report file:line + text, flag ones missing
 #                     a trigger, and print a summary. Exit 0 always.
@@ -142,6 +147,35 @@ root=$(git rev-parse --show-toplevel 2>/dev/null) || {
 # Base branch: origin/HEAD if set, else main.
 base=$(git -C "$root" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')
 base=${base:-main}
+
+# Only teardown judges "merged" against a fresh origin: a PR merged on GitHub
+# is invisible until origin/<base> is fetched, and the board must stay instant
+# and offline. Best effort, never prompts, never hangs; only the base branch is
+# fetched, so no local branch or working tree moves.
+if [ "${1:-}" = "teardown" ] && git -C "$root" remote | grep -qFx origin; then
+  # ssh must never prompt or hang, but only for this one fetch: the setting is
+  # an env prefix on that command, never exported (it would override the
+  # user's core.sshCommand and reach preDelete hooks). A caller's own
+  # GIT_SSH_COMMAND is passed through untouched, and so is GIT_SSH unless
+  # core.sshCommand is set (git would use that, not GIT_SSH). Askpass is removed
+  # (env and core.askPass) so git fails cleanly instead of trying empty
+  # credentials; helpers and ssh keys still work, askpass-only tokens do not.
+  cfg_ssh=$(git -C "$root" config core.sshCommand 2>/dev/null)
+  fetch_env=(GIT_TERMINAL_PROMPT=0)
+  if [ -z "${GIT_SSH_COMMAND:-}" ] && { [ -n "$cfg_ssh" ] || [ -z "${GIT_SSH:-}" ]; }; then
+    fetch_env+=("GIT_SSH_COMMAND=${cfg_ssh:-ssh} -oBatchMode=yes -oConnectTimeout=5")
+  fi
+  if ! env -u GIT_ASKPASS -u SSH_ASKPASS "${fetch_env[@]}" \
+      git -C "$root" -c core.askPass= -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 \
+      fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base" </dev/null >/dev/null 2>&1; then
+    if git -C "$root" rev-parse --verify -q "origin/$base" >/dev/null 2>&1; then
+      stale_ref="origin/$base"
+    else
+      stale_ref="$base"
+    fi
+    printf 'se teardown: could not fetch %s from origin — judging against %s as it stands locally\n' "$base" "$stale_ref" >&2
+  fi
+fi
 if git -C "$root" rev-parse --verify -q "origin/$base" >/dev/null 2>&1; then
   baseref="origin/$base"
 else
@@ -242,6 +276,8 @@ checkout_of() { # path fallback-index -> index
 # Single python entry point for docs/architecture/worktree.json. Two modes,
 # selected by argv[1]:
 #   shape <file>              -> OK / EMPTY / OLD / UNREADABLE (never fails)
+#   string <file> <key>       -> the key's string value (nothing when absent
+#                                 or not a string)
 #   records <file> <section>  -> one KIND\tVALUE\tWHY\tREQUIRED line per
 #                                 entry (KIND: path/run/check); prints
 #                                 nothing when the file/section is absent.
@@ -254,14 +290,14 @@ wt_json_py() {
   python3 - "$@" <<'PY'
 import json, sys
 
-CANONICAL = ["copy", "symlink", "postCreate", "preDelete", "baseline"]
+CANONICAL = ["copy", "symlink", "backup", "postCreate", "preDelete", "baseline"]
 
 def clean(s):
     return str(s).replace("\t", " ").replace("\n", " ")
 
 def normalize(file, section, item, idx):
     if isinstance(item, str):
-        kind = "path" if section in ("copy", "symlink") else "run"
+        kind = "path" if section in ("copy", "symlink", "backup") else "run"
         return kind, item, "", ""
     if isinstance(item, dict):
         why = item.get("why") or ""
@@ -303,6 +339,17 @@ if mode == "shape":
         sys.exit(0)
     total = sum(len(data[k]) for k in CANONICAL if isinstance(data.get(k), list))
     print("OK" if total > 0 else "EMPTY")
+    sys.exit(0)
+
+if mode == "string":
+    file, key = sys.argv[2], sys.argv[3]
+    try:
+        with open(file) as fh:
+            data = json.load(fh)
+    except Exception:
+        sys.exit(0)
+    if isinstance(data, dict) and isinstance(data.get(key), str):
+        print(clean(data[key]))
     sys.exit(0)
 
 if mode == "records":
@@ -1147,7 +1194,43 @@ EOF
   exit 0
 }
 
+# Several names run through the same gates one at a time; a refusal on one
+# never stops the rest. Each runs in its own subshell so teardown_one's `exit`
+# is that name's result. One name behaves exactly as it always did.
 cmd_teardown() {
+  if [ $# -eq 0 ] || [ -z "${1:-}" ]; then
+    printf '%sse teardown: usage: se teardown <name> [<name> …]%s\n' "$C_RED" "$C_RESET" >&2
+    exit 1
+  fi
+  if [ $# -eq 1 ]; then
+    teardown_one "$1"
+    exit $?
+  fi
+  done_names=() refused_names=() seen=()
+  for n in "$@"; do
+    dup=""
+    for ((i = 0; i < ${#seen[@]}; i++)); do [ "${seen[$i]}" = "$n" ] && dup=1 && break; done
+    [ -z "$dup" ] || continue
+    seen+=("$n")
+    [ $((${#done_names[@]} + ${#refused_names[@]})) -eq 0 ] || echo
+    if (teardown_one "$n"); then done_names+=("$n"); else refused_names+=("$n"); fi
+  done
+  echo
+  if [ "${#done_names[@]}" -gt 0 ]; then
+    printf '%sremoved (%d):%s' "$C_GREEN" "${#done_names[@]}" "$C_RESET"
+    for ((i = 0; i < ${#done_names[@]}; i++)); do printf ' %s' "${done_names[$i]}"; done
+    echo
+  fi
+  if [ "${#refused_names[@]}" -gt 0 ]; then
+    printf '%srefused (%d):%s' "$C_RED" "${#refused_names[@]}" "$C_RESET"
+    for ((i = 0; i < ${#refused_names[@]}; i++)); do printf ' %s' "${refused_names[$i]}"; done
+    echo
+    exit 1
+  fi
+  exit 0
+}
+
+teardown_one() {
   name=${1:-}
   if [ -z "$name" ]; then
     printf '%sse teardown: usage: se teardown <name>%s\n' "$C_RED" "$C_RESET" >&2
@@ -1194,7 +1277,100 @@ cmd_teardown() {
     exit 1
   fi
 
+  # Gate: the proof that lets `branch -D` run below. `branch -d` would check
+  # the branch against the main checkout's HEAD (a possibly stale local main);
+  # this checks the same thing against the ref the merge gate already used.
+  # Done before anything is removed, so a failure leaves the worktree whole.
+  # The tip is read once, then proved: no window between reading and proving.
+  proven_tip=$(git -C "$main_checkout" rev-parse --verify "refs/heads/$branch" 2>/dev/null)
+  if [ -z "$proven_tip" ] || ! git -C "$main_checkout" merge-base --is-ancestor "$proven_tip" "$baseref" 2>/dev/null; then
+    printf '%sse teardown: branch '"'"'%s'"'"' is not fully contained in %s — refusing%s\n' "$C_RED" "$branch" "$baseref" "$C_RESET" >&2
+    exit 1
+  fi
+  # The proof holds for this commit only. preDelete hooks run later and may
+  # commit on the branch; the tip is re-read before anything is removed.
+
   target_json="$target/docs/architecture/worktree.json"
+
+  # `backup` entries: gitignored files/dirs the owner has declared worth
+  # keeping. Read from BOTH the target's and the main checkout's worktree.json
+  # (a worktree made before an entry was added still benefits): union,
+  # de-duplicated, each validated the same way before anything moves.
+  main_json="$main_checkout/docs/architecture/worktree.json"
+  backup_paths=()
+  backup_cfg_refuse() { # message-detail
+    printf '%sse teardown: %s — refusing; nothing was removed%s\n' "$C_RED" "$1" "$C_RESET" >&2
+    exit 1
+  }
+  add_backup_entries() { # worktree.json path
+    local f=$1 recs rc kind value why required have b
+    [ -f "$f" ] || return 0
+    recs=$(wt_json_py records "$f" backup); rc=$?
+    [ "$rc" -eq 0 ] || exit 1
+    while IFS=$'\t' read -r kind value why required; do
+      [ "$kind" = "path" ] || continue
+      [ -n "$value" ] || continue
+      while [ "${#value}" -gt 1 ] && [ "${value%/}" != "$value" ]; do value=${value%/}; done
+      case "/$value/" in
+        /\/*|*/../*)
+          backup_cfg_refuse "worktree.json backup entry '$value' must be a relative path with no .. segment"
+          ;;
+        */./*|*//*)
+          backup_cfg_refuse "worktree.json backup entry '$value' must not be '.' or contain a '.' or empty path segment"
+          ;;
+      esac
+      have=""
+      for ((b = 0; b < ${#backup_paths[@]}; b++)); do
+        [ "${backup_paths[$b]}" = "$value" ] && have=1
+      done
+      [ -n "$have" ] || backup_paths+=("$value")
+    done < <(printf '%s\n' "$recs")
+  }
+  add_backup_entries "$target_json"
+  add_backup_entries "$main_json"
+  for ((i = 0; i < ${#backup_paths[@]}; i++)); do
+    for ((j = 0; j < ${#backup_paths[@]}; j++)); do
+      case "${backup_paths[$j]}" in
+        "${backup_paths[$i]}"/*)
+          backup_cfg_refuse "worktree.json backup entries '${backup_paths[$i]}' and '${backup_paths[$j]}' overlap (one lies under the other)"
+          ;;
+      esac
+    done
+  done
+  backup_dir=""
+  [ ! -f "$main_json" ] || backup_dir=$(wt_json_py string "$main_json" backupDir)
+  [ -n "$backup_dir" ] || [ ! -f "$target_json" ] || backup_dir=$(wt_json_py string "$target_json" backupDir)
+  [ -n "$backup_dir" ] || backup_dir="scratchpad/worktree-backups"
+  case "$backup_dir" in /*) ;; *) backup_dir="$main_checkout/$backup_dir" ;; esac
+  # The backup folder must survive the removal: resolve it (physical path of
+  # its deepest existing ancestor) and refuse if it lies inside the worktree.
+  bk_probe=$backup_dir bk_tail=""
+  while [ ! -d "$bk_probe" ]; do
+    bk_tail="/$(basename "$bk_probe")$bk_tail"
+    bk_probe=$(dirname "$bk_probe")
+  done
+  case "$bk_tail/" in
+    */../*) backup_cfg_refuse "worktree.json backupDir '$backup_dir' goes through .. below a folder that does not exist yet, so it cannot be checked" ;;
+  esac
+  tgt_phys=$(cd "$target" && pwd -P)
+  # Same-file test, not a string compare: on a case-insensitive filesystem
+  # pwd -P keeps the typed case. Walk from the deepest existing ancestor up.
+  bk_walk=$(cd "$bk_probe" 2>/dev/null && pwd -P)
+  [ -n "$bk_walk" ] || backup_cfg_refuse "worktree.json backupDir '$backup_dir' cannot be checked: $bk_probe cannot be entered"
+  while :; do
+    if [ "$bk_walk" -ef "$target" ]; then
+      backup_cfg_refuse "worktree.json backupDir '$backup_dir' is inside the worktree being removed ($tgt_phys), so the backup would be deleted with it"
+    fi
+    [ "$bk_walk" != "/" ] || break
+    bk_walk=$(dirname "$bk_walk")
+  done
+  is_backed_up() { # relative path: equals a backup entry or lies under one
+    local b
+    for ((b = 0; b < ${#backup_paths[@]}; b++)); do
+      case "$1" in "${backup_paths[$b]}"|"${backup_paths[$b]}"/*) return 0 ;; esac
+    done
+    return 1
+  }
 
   # Gate: config-declared `copy` entries. A gitignored file with no git
   # history (secrets, local db snapshots) is irreplaceable once the
@@ -1208,6 +1384,7 @@ cmd_teardown() {
       [ "$kind" = "path" ] || continue
       [ -n "$value" ] || continue
       [ -e "$target/$value" ] || continue
+      is_backed_up "$value" && continue
       if [ ! -e "$main_checkout/$value" ]; then
         copy_hits+=("$value (absent from main)")
       elif ! cmp -s "$target/$value" "$main_checkout/$value"; then
@@ -1232,7 +1409,7 @@ cmd_teardown() {
   while IFS= read -r rel; do
     [ -n "$rel" ] || continue
     case "$rel" in ''|..*|/*) continue ;; esac
-    if ! is_rebuildable "$rel" && [ ! -e "$main_checkout/$rel" ]; then
+    if ! is_rebuildable "$rel" && [ ! -e "$main_checkout/$rel" ] && ! is_backed_up "$rel"; then
       ignored_hits+=("$rel")
       continue
     fi
@@ -1280,6 +1457,60 @@ cmd_teardown() {
     done < <(printf '%s\n' "$predelete_records")
   fi
 
+  # The proof above was for one commit. A preDelete hook may have committed
+  # since, and deleting the branch later would destroy that work. Checked
+  # before the backup copy so a refusal leaves no half-made backup.
+  if [ "$(git -C "$main_checkout" rev-parse "refs/heads/$branch" 2>/dev/null)" != "$proven_tip" ]; then
+    printf '%sse teardown: branch '"'"'%s'"'"' moved while preDelete ran — refusing; nothing was removed%s\n' "$C_RED" "$branch" "$C_RESET" >&2
+    exit 1
+  fi
+  # Same for a commit made on a detached HEAD: the branch ref stays put, but
+  # removing the worktree would leave that commit on no branch.
+  if [ "$(git -C "$target" rev-parse HEAD 2>/dev/null)" != "$proven_tip" ]; then
+    printf '%sse teardown: %s is no longer on the commit that was checked: a preDelete hook moved HEAD — refusing; nothing was removed%s\n' "$C_RED" "$target" "$C_RESET" >&2
+    exit 1
+  fi
+
+  # Copy last: every refusal gate and preDelete has passed, so what is backed
+  # up is what is about to be removed. Verify each copy before anything goes.
+  bk_todo=()
+  for ((i = 0; i < ${#backup_paths[@]}; i++)); do
+    p=${backup_paths[$i]}
+    [ -e "$target/$p" ] || continue
+    same=""
+    if [ -d "$target/$p" ] && [ -d "$main_checkout/$p" ]; then
+      diff -rq "$target/$p" "$main_checkout/$p" >/dev/null 2>&1 && same=1
+    elif [ -f "$target/$p" ] && [ -f "$main_checkout/$p" ]; then
+      cmp -s "$target/$p" "$main_checkout/$p" && same=1
+    fi
+    if [ -n "$same" ]; then echo "same as main, not copied: $p"; else bk_todo+=("$p"); fi
+  done
+  if [ "${#bk_todo[@]}" -gt 0 ]; then
+    bk_dest="$backup_dir/$name-$(date +%Y%m%d-%H%M%S)"
+    bk_fail() { # path detail
+      printf '%sse teardown: backup of %s failed — refusing; nothing was removed%s\n' "$C_RED" "$1" "$C_RESET" >&2
+      [ -n "${2:-}" ] && echo "$2" >&2
+      exit 1
+    }
+    [ ! -e "$bk_dest" ] || bk_fail "${bk_todo[0]}" "$bk_dest already exists; not writing into an existing backup"
+    mkdir -p "$backup_dir" && mkdir "$bk_dest" || bk_fail "${bk_todo[0]}" "could not create $bk_dest"
+    for ((i = 0; i < ${#bk_todo[@]}; i++)); do
+      p=${bk_todo[$i]}
+      dest="$bk_dest/$p"
+      mkdir -p "$(dirname "$dest")" && cp -RpH "$target/$p" "$dest" || bk_fail "$p" "a partial copy may be in $bk_dest"
+      if [ -d "$target/$p" ]; then
+        diff -rq "$target/$p" "$dest" >/dev/null 2>&1 || bk_fail "$p" "the copy differs from the original; a partial copy may be in $bk_dest"
+      else
+        cmp -s "$target/$p" "$dest" || bk_fail "$p" "the copy differs from the original; a partial copy may be in $bk_dest"
+      fi
+      if [ -d "$target/$p" ]; then
+        nlinks=$(find -H "$target/$p" -type l 2>/dev/null | wc -l | tr -d ' ')
+        [ "$nlinks" -eq 0 ] || echo "note: $nlinks symlink(s) inside $p were copied as links"
+      fi
+      echo "backed up: $p -> $dest"
+    done
+  fi
+
   # Clear the disposable ignored leftovers the gates above cleared as safe.
   # Without this `git worktree remove` dies on "Directory not empty" after
   # it has already unregistered the worktree, leaving an orphaned directory
@@ -1300,8 +1531,14 @@ cmd_teardown() {
   fi
   printf '%sworktree removed: %s%s\n' "$C_GREEN" "$target" "$C_RESET"
 
-  if ! git -C "$main_checkout" branch -d "$branch"; then
-    printf '%sse teardown: git branch -d failed for %s%s\n' "$C_RED" "$branch" "$C_RESET" >&2
+  # Safe: the ancestor proof against $baseref passed above in this invocation,
+  # for $proven_tip — so check the branch still points there.
+  if [ "$(git -C "$main_checkout" rev-parse "refs/heads/$branch" 2>/dev/null)" != "$proven_tip" ]; then
+    printf '%sse teardown: branch '"'"'%s'"'"' moved after the proof was taken — not deleting it (worktree already removed)%s\n' "$C_RED" "$branch" "$C_RESET" >&2
+    exit 1
+  fi
+  if ! git -C "$main_checkout" branch -D "$branch"; then
+    printf '%sse teardown: git branch -D failed for %s%s\n' "$C_RED" "$branch" "$C_RESET" >&2
     exit 1
   fi
   printf '%sbranch deleted: %s%s\n' "$C_GREEN" "$branch" "$C_RESET"
@@ -1581,7 +1818,7 @@ case "${1:-status}" in
   status)   cmd_status ;;
   env)      cmd_env ;;
   baseline) cmd_baseline ;;
-  teardown) cmd_teardown "${2:-}" ;;
+  teardown) shift; cmd_teardown "$@" ;;
   debt)     cmd_debt ;;
   context)  cmd_context ;;
   plans)    cmd_plans ;;
