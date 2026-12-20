@@ -167,6 +167,16 @@ Once approved, in projects using the standard layout:
   the behaviour and its verify condition — what the step makes true,
   checkable — never file paths, which may be stale by the time a step is
   dispatched.
+- A step that must produce a file other than code (a picture pack, a zip, a
+  handoff or decisions document) is its own item and names that file as
+  `deliverable: <path>`: repo-relative, in backticks when it has a space,
+  on the item's own line or an indented line under it, one per line.
+  `- [ ] 6. Handoff pictures for the client → deliverable: handoff/pictures.zip`
+  It is the one path an item carries, because a script checks it:
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/se" deliverables` reports each as `ok`,
+  `missing`, `empty`, `uncommitted` or `bad`, and the `pr` skill opens no PR
+  while one is not `ok`. Name the file itself where you can: a folder is
+  `ok` only when every file in it is committed, ignored ones included.
 - Group the checklist into **waves**: steps in the same wave are independent
   (disjoint files, no ordering between them); waves run in order.
 

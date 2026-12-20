@@ -27,9 +27,14 @@ A PR opened with known defects wastes the reviewer's pass.
   in the diff.
 - Commits tell a readable story; squash pure fixup noise if the project's
   workflow allows it.
+- Every file the plan promised is in the branch: run
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/se" deliverables`. It reads the
+  `deliverable: <path>` on the plan's checklist lines and exits 1 when one
+  is `missing`, `empty`, `uncommitted` or `bad`. Produce or commit what it
+  names, or take it to the user; never open the PR around it.
 
-**Done when:** tests pass, the diff is clean, and the commit history reads
-well.
+**Done when:** tests pass, the diff is clean, the commit history reads
+well, and `se deliverables` exits 0.
 
 ### 3. Offer a sin check (+ Codex)
 

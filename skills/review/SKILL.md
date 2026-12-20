@@ -109,7 +109,12 @@ character outside `[A-Za-z0-9._-]` replaced by `-`; the same names under
 `docs/plan/archive/` once the PR step has filed it), or the plan path the
 caller named directly. If found, report which TODO items are unfinished,
 which diff changes no TODO item asked for (checked against the plan's
-Non-goals), and which ticked items don't actually do what the step says. If
+Non-goals), and which ticked items don't actually do what the step says.
+When the branch under review is the one checked out, also run
+`"${CLAUDE_PLUGIN_ROOT}/scripts/se" deliverables` and list its `missing`,
+`empty` and `bad` lines as unfinished. An `uncommitted` line is unfinished
+only when the review is of a commit range or a whole branch; in a review
+of uncommitted work it is expected. Pass the output along when delegating. If
 no plan file exists, say so in one line — "No plan file for <branch>;
 conformance not checked." — rather than inventing requirements from the
 code. This never gets merged into or ranked against Blocker / Should fix /

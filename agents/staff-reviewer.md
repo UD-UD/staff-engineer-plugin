@@ -84,7 +84,10 @@ the ranked findings and before the one-line verdict, holding three short
 lists — each item one line citing the plan line or TODO item:
 
 - **Unfinished** — TODO items unticked, or ticked but only partly done by
-  this diff.
+  this diff. An item's `deliverable: <path>` counts here when the file is
+  missing or empty, and, when the review is of commits and not of
+  uncommitted work, when it is not committed: use the `se deliverables`
+  output the caller passed, or look at the path yourself.
 - **Unplanned** — changes in the diff that no TODO item asked for, checked
   against the plan's Non-goals section. Scope creep is a finding; a
   Non-goal violation is named as such.
