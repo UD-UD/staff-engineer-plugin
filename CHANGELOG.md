@@ -6,6 +6,8 @@ release first.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-20
+
 ### Added
 
 - Cleanup in one go: `se teardown <a> <b> …` takes several worktrees. Each
