@@ -269,6 +269,46 @@ Human co-author trailers, `--force-with-lease`, and normal commits all pass.
 
 </details>
 
+### Fences a project switches on
+
+Two more checks stay off until a project lists entries for them in
+`docs/architecture/guards.json` (`/se:setup` asks for them when it adopts a
+repo):
+
+```json
+{
+  "confirm": [
+    {"match": "pnpm deploy:dev", "env": "dev", "why": "Deploys the worker testers use"},
+    {"match": "wrangler deploy*--env production", "env": "prod"}
+  ],
+  "placeholders": [
+    {"pattern": "x{6,}", "paths": ["src/"], "why": "Filler left in a screen"}
+  ]
+}
+```
+
+- **`confirm`: you are asked before a command touches a shared
+  environment.** When a Bash command contains an entry's `match`, Claude
+  Code shows its own permission prompt, auto mode included: `se: this
+  command touches DEV. Matched "pnpm deploy:dev": Deploys the worker
+  testers use. Run it?` You answer it; the agent cannot.
+  `match` is text from the command, `*` stands for anything in between, and
+  it only counts as a whole word, so `deploy:dev` is not `deploy:devel`.
+  A worktree whose branch has no `guards.json` yet uses the main checkout's.
+- **`placeholders`: filler text does not get committed.** `git commit` is
+  refused when a line that is new since the last commit, in one of the
+  entry's `paths`, matches its `pattern` (a regular expression, any letter
+  case). Staged changes, unstaged changes and brand-new files are all read,
+  so filler in a file you were not about to commit is named too. `paths`
+  are folders or files as written, not globs, and one that does not exist
+  is refused. The message names each file and line; text already in the
+  last commit is left alone.
+
+One more check needs no setup. In a Claude Code plugin's own repo,
+`gh pr create` asks first when plugin files changed since the last `v*` tag
+and `plugin.json` still carries that tag's version, because installed copies
+update only when the version changes.
+
 ## Commands
 
 | Command | What it does |
@@ -357,7 +397,7 @@ staff-engineer-plugin/
 ├── scripts/se               # workflow CLI: status · env · baseline · teardown · debt · context · plans · handoff · pickup · codex
 ├── skills/                  # setup · worktree · grill · plan · check-sins · review · test · debug · commit · pr · status · handoff · retro
 ├── agents/                  # builder (sonnet) · staff-reviewer · inquisitor · explainer (sonnet)
-├── hooks/                   # SessionStart + SubagentStart injections, se-on-path.sh, PreToolUse → git-guard.sh · scratchpad-guard.sh
+├── hooks/                   # SessionStart + SubagentStart injections, se-on-path.sh, PreToolUse → git-guard.sh · confirm-guard.sh · scratchpad-guard.sh
 ├── tests/                   # 283-assertion suite for the guards, the manifest, and every se verb
 ├── .github/workflows/       # the same suite on every push and PR (macOS with bash 3.2, and Ubuntu 24.04)
 └── assets/                  # README art
@@ -392,6 +432,17 @@ First draft, evolving fast. Honest edges:
 - git-guard regexes scan the whole command string, so a flag inside a quoted
   string can false-positive; `git commit -F file` messages aren't scanned.
 - The guard and `se` need `python3` on PATH.
+- The `confirm` prompt matches text in Bash commands. A deploy reached
+  through a wrapper script or alias the project did not list is not caught,
+  nor is one made through a tool other than Bash; a command that only
+  mentions the text (`grep "pnpm deploy:dev" README.md`) prompts too. A
+  `guards.json` that cannot be read switches the prompt off with a warning,
+  and refuses commits until it is fixed. The file is read from the repo of
+  the session's working directory, so a command that `cd`s into another
+  repo first is judged by the wrong file.
+- The `placeholders` check reads the working tree, as the debug-tag rule
+  does. A file moved with plain `mv` reads as a new file until the move is
+  staged, and the rule follows each branch's own `guards.json`.
 - The main-branch rule resolves the branch from the session's working
   directory; a command that `cd`s elsewhere first can evade it.
 - `se` can't see sessions started from a *subdirectory* of a worktree

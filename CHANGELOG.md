@@ -21,6 +21,21 @@ release first.
 - Plan drafts stay findable: a plan written for this repository from a
   session elsewhere is saved as `scratchpad/plan-draft-<name>.md`. The
   board counts the drafts and `se plans` lists them.
+- You are asked before a command touches a shared environment. A project
+  lists its deploy and migrate commands under `confirm` in
+  `docs/architecture/guards.json`, each with the environment it touches. A
+  matching Bash command gets Claude Code's own permission prompt naming
+  that environment, auto mode included. `/se:setup` asks for the entries
+  when it adopts a repo.
+- Filler text a project lists is kept out of commits. Under `placeholders`
+  in the same file, each entry is a pattern and the folders it applies to;
+  `git commit` is refused when a line that is new since the last commit
+  matches, staged or not, and the message names the file and line. Off
+  until a project lists entries.
+- In a Claude Code plugin's own repo, `gh pr create` asks first when plugin
+  files changed since the last `v*` tag and `plugin.json` still carries
+  that tag's version. A marketplace entry whose version differs from
+  `plugin.json` is refused.
 
 ### Changed
 

@@ -121,5 +121,14 @@ go-ahead** before creating it. Then:
    when the work is explicitly work-in-progress; otherwise
    ready-for-review.
 
+   In a Claude Code plugin's own repo the git guard makes `gh pr create`
+   ask the user first when files an installed copy runs changed since the
+   last `v*` tag and `plugin.json` still carries that tag's version:
+   installed copies update only when the version changes. Say which case
+   this is before running it — one part of a release that bumps later (the
+   user approves the prompt), or a forgotten bump (bump it and commit
+   first). A marketplace entry whose version differs from `plugin.json` is
+   refused outright; make them the same.
+
 **Done when:** the user has said go, the plans are filed in the branch's
 last commit, and `gh pr view` shows the PR.

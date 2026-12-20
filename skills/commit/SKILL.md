@@ -24,6 +24,10 @@ already staged). Never commit based on what you *remember* changing.
   code, TODO-hacks, disabled tests, and `[DEBUG-xxxx]`-tagged log lines from
   the debug skill — the git guard refuses the commit while one survives, so
   remove them rather than working around it.
+- Placeholder text, where the project lists patterns under `placeholders`
+  in `docs/architecture/guards.json`: the git guard refuses a commit that
+  adds a matching line in the listed folders, and names each file and line.
+  Replace the filler; narrow the entry only when the text is real.
 - Unrelated drive-by edits that snuck in.
 
 If found, stop and remove them (or ask, if intent is unclear) before staging.
