@@ -1,6 +1,6 @@
 ---
 name: debug
-description: Debug this, diagnose, or anything broken, throwing, failing, flaky, or slow, and regressions between two known states. Builds a fast, deterministic feedback loop before any theory, then minimises, ranks hypotheses, instruments narrowly, and fixes with a regression test.
+description: Debug this, diagnose, or anything broken, throwing, failing, flaky, or slow, regressions between two known states, and output that does not match a stored target (saved wording, a spec, a golden file, a low eval score). Reads the target first, builds a fast, deterministic feedback loop before any theory, then minimises, ranks hypotheses, instruments narrowly, and fixes with a regression test.
 ---
 
 # Debugging Discipline
@@ -15,6 +15,24 @@ existing.
 Secrets never leave the loop. Show commands and their output with values
 replaced by `<REDACTED>`, and build the feedback loop against environment
 variables rather than pasted credentials.
+
+## 0. "It doesn't match": read the target first
+
+Some bugs are a mismatch with something written down: a saved wording, a
+spec, a database row, a golden file, a design. Before any theory and before
+any change:
+
+1. Read the target this session, from where it is stored. Never say what a
+   stored thing holds from memory or from the conversation.
+2. Produce the current output the way the user sees it. If producing it
+   costs money, the budget rule in step 1 applies to this run too: use
+   output already on hand, or ask first.
+3. Show the difference between the two. That difference is the bug report,
+   and usually most of the diagnosis.
+
+**Done when:** the target and the current output have both been read this
+session and the difference between them is stated. No target written down
+anywhere: skip to step 1.
 
 ## 1. Build a feedback loop before any theory
 
@@ -43,6 +61,15 @@ what was tried and why each failed, then ask the user for a redacted
 artifact (log, payload, stack trace) or access to the environment where it
 reproduces. Catching yourself reading code to form a theory before this
 command exists is exactly the failure this skill prevents.
+
+**When a run costs money** (a real model, a paid API): a loop like that is
+not free to spin. Where a free check exists (a unit test, a fixture, a
+recorded response, a diff against the target from step 0), make it go red
+and then green on the hypothesis first; the paid run only confirms. Work to
+the budget the user gave for this task, in rounds or in money. If they gave
+none, ask once before the first paid run. At the budget, stop: report the
+best result so far and the hypotheses still untested. Raising it is the
+user's call.
 
 **Done when:** one command reliably goes red on the exact symptom, in
 seconds, with no manual steps.
