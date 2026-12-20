@@ -5,7 +5,7 @@
 # ~/.claude/projects session transcripts), so it is correct after a reboot.
 # Live claude processes are an optional overlay, never the source of truth.
 #
-# usage: se [status|env|baseline|teardown <name> [<name> …]|debt|context|plans|handoff|pickup|codex|help]
+# usage: se [status|env|baseline|teardown <name> [<name> …]|debt|deliverables|context|plans|handoff|pickup|codex|help]
 #
 #   SE_COLOR=auto|always|never
 #                     color the output; auto (default) colors only when
@@ -44,6 +44,12 @@
 #   debt              scan for `se-debt: <ceiling>, <trigger>` markers in
 #                     comments; report file:line + text, flag ones missing
 #                     a trigger, and print a summary. Exit 0 always.
+#   deliverables      files this branch's plan promises besides code: every
+#                     `deliverable: <path>` on a checklist item of the plan is
+#                     reported ok, missing, empty, uncommitted or bad (outside
+#                     the repo, or a link). A folder is ok only when every
+#                     file in it is committed. Exit 1 when one is not ok; the
+#                     pr skill runs it before a PR.
 #   context           what a session here loads before any work: CLAUDE.md
 #                     and its @imports, CLAUDE.local.md, rule notes with no
 #                     paths:, the memory index — against Claude Code's limits
@@ -82,7 +88,7 @@
 set -u
 
 case "${1:-status}" in
-  status|env|baseline|teardown|debt|context|plans|handoff|pickup|codex) ;;
+  status|env|baseline|teardown|debt|deliverables|context|plans|handoff|pickup|codex) ;;
   help|-h|--help)
     # From line 2 to the first line that is not a comment, minus that line —
     # the usage block defines its own end, so editing it never silently
@@ -1563,6 +1569,85 @@ teardown_one() {
   exit 0
 }
 
+cmd_deliverables() {
+  # Files the plan promises besides code. A promise is `deliverable: <path>` on
+  # a checklist line or on a line of that item below it (indented, so wrapped
+  # text and sub-bullets count); one per line. A path with spaces is written in
+  # backticks. A marker quoted as code with no path after it is prose. Paths go
+  # to git literally, so [ and * in a name are not globs.
+  local branch plan rel line rest pre tail path status color in_item=0 bad=0 total=0
+  local item_re='^[[:space:]]*[-*] \[[ xX]\][[:space:]](.*)$'
+  local more_re='^[[:space:]]+[^[:space:]]'
+  local re='(^|[[:space:](*`])[Dd]eliverable:(.*)$'
+  local lead_re='^[*[:space:]]*(.*)$'
+  branch=$(git -C "$root" branch --show-current 2>/dev/null)
+  if [ -z "$branch" ]; then
+    echo "se deliverables: not on a branch"
+    return 0
+  fi
+  plan=$(plan_file_named "$root" "$branch")
+  if [ -z "$plan" ]; then
+    echo "No plan file for $branch."
+    return 0
+  fi
+  rel=${plan#"$root"/}
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ $line =~ $item_re ]]; then
+      in_item=1; rest=${BASH_REMATCH[1]}
+    elif [ -z "${line//[[:space:]]/}" ]; then
+      continue
+    elif [ "$in_item" -eq 1 ] && [[ $line =~ $more_re ]]; then
+      rest=$line
+    else
+      in_item=0; continue
+    fi
+    [[ $rest =~ $re ]] || continue
+    pre=${BASH_REMATCH[1]}
+    [[ ${BASH_REMATCH[2]} =~ $lead_re ]]; tail=${BASH_REMATCH[1]}
+    case "$pre$tail" in
+      '``'*) continue ;;                 # `deliverable:` named in prose
+      '`'*)  path=${tail%%'`'*} ;;        # `deliverable: the path`
+      *)
+        case "$tail" in
+          '`'*) tail=${tail#'`'}; path=${tail%%'`'*} ;;
+          *)    path=${tail%%[[:space:]]*}
+                # "(deliverable: x)": the bracket that opened the marker closes it.
+                [ "$pre" = "(" ] && path=${path%")"} ;;
+        esac ;;
+    esac
+    [ -n "$path" ] || continue
+    total=$((total + 1))
+    case "$path" in
+      /*|..|../*|*/../*|*/..) status=bad ;;
+      *)
+        if [ -L "$root/$path" ] || [ -n "$(find "$root/$path" -type l 2>/dev/null | head -n 1)" ]; then
+          status=bad                     # git holds the link, not the file behind it
+        elif [ ! -e "$root/$path" ]; then
+          status=missing
+        elif [ -z "$(find "$root/$path" -type f -size +0 2>/dev/null | head -n 1)" ]; then
+          status=empty
+        elif [ -z "$(git --literal-pathspecs -C "$root" ls-tree -r --name-only HEAD -- "$path" 2>/dev/null)" ] ||
+             [ -n "$(git --literal-pathspecs -C "$root" status --porcelain --untracked-files=all --ignored -- "$path" 2>/dev/null)" ]; then
+          status=uncommitted
+        else
+          status=ok
+        fi
+        ;;
+    esac
+    if [ "$status" = ok ]; then color=$C_GREEN; else color=$C_RED; bad=$((bad + 1)); fi
+    printf '%s%-11s%s %s\n' "$color" "$status" "$C_RESET" "$path"
+  done < "$plan"
+  if [ "$total" -eq 0 ]; then
+    echo "No deliverables named in $rel."
+    return 0
+  fi
+  if [ "$bad" -gt 0 ]; then
+    echo "$bad of $total deliverables not ready"
+    return 1
+  fi
+  return 0
+}
+
 cmd_debt() {
   # Deterministic debt-marker ledger: `se-debt: <ceiling>, <upgrade trigger>`
   # left in a comment marks a deliberate shortcut. Only matched right after a
@@ -1820,6 +1905,7 @@ case "${1:-status}" in
   baseline) cmd_baseline ;;
   teardown) shift; cmd_teardown "$@" ;;
   debt)     cmd_debt ;;
+  deliverables) cmd_deliverables; exit $? ;;
   context)  cmd_context ;;
   plans)    cmd_plans ;;
   handoff)  cmd_handoff ;;
