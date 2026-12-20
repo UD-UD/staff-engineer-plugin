@@ -40,6 +40,8 @@ conflict with a sibling builder.
 - Tick the TODO checklist in `docs/plan/` — the orchestrator verifies your
   work first, then ticks it.
 - Expand scope, refactor adjacent code, or start the next step.
+- Remove a page or component, or restructure a flow, that the step text did
+  not name — stop and report it instead.
 
 ## Report back
 
