@@ -49,10 +49,17 @@ Every project is self-contained in its directory:
   *complete* project picture: data flow, control flow, module/architecture
   mappings, `dev-environment.md` (how to run dev/test envs, including
   per-worktree isolation knobs), and `worktree.json` (machine-readable
-  worktree setup: `copy`/`symlink`/`postCreate`/`preDelete`/`baseline`
+  worktree setup: `copy`/`symlink`/`postCreate`/`preDelete`/`baseline`/`backup`
   entries, each annotated with why it's there — the worktree skill creates
   and maintains it). If understanding the project requires reading source
   cold, this folder is incomplete.
+- **`docs/architecture/guards.json`** — the fences this project switches on,
+  read by the plugin's hooks. `confirm` lists the commands that touch a
+  shared environment (deploy, migrate, seed), each with the `env` it
+  touches: a match makes Claude Code ask the owner before the command runs.
+  `placeholders` lists filler text that must not be committed, each a
+  `pattern` with the `paths` it applies to. There is no file by default, and
+  each check stays off until the project lists entries for it.
 - **`docs/architecture/glossary.md`** — this project's vocabulary: one line
   per term, its meaning, and an `Avoid:` list of synonyms not to use.
   Project-specific terms only, never general programming concepts. Created
@@ -257,13 +264,36 @@ old fat file has a named new home, and the context-budget test passes.
 
 - `docs/architecture/worktree.json` from what the repo shows: env files to
   `copy`, the install command for `postCreate`, services to stop in
-  `preDelete` — annotate each entry with why it's there.
+  `preDelete`, local databases and other files made in a worktree that must
+  outlive it in `backup` — annotate each entry with why it's there.
 - `docs/architecture/dev-environment.md`: how to run dev and tests, and
   which hardcoded ports/DB paths must become env-configurable before
   worktrees can run in parallel — propose those as separate small changes.
+- `docs/architecture/guards.json`, when the repo deploys anywhere shared.
+  Ask the user which environments exist (dev, test, staging, prod) rather
+  than guessing, then list every command that deploys to one, migrates its
+  database or otherwise changes it as a `confirm` entry:
+
+  ```json
+  {
+    "confirm": [
+      {"match": "pnpm deploy:dev", "env": "dev", "why": "Deploys the worker testers use"},
+      {"match": "wrangler deploy*--env production", "env": "prod"}
+    ]
+  }
+  ```
+
+  `match` is text from the command, `*` standing for anything in between,
+  and it only counts as a whole word (`deploy:dev` is not `deploy:devel`).
+  Look in `package.json` scripts, `Makefile` targets, CI workflow steps and
+  wrapper scripts: an entry point left out is not guarded, and the guard
+  sees only Bash commands. Add `placeholders` (a `pattern`, the `paths` it
+  applies to, a `why`) only when the user names filler text that has slipped
+  into a commit before; `paths` are existing folders or files, never globs.
 
 Done when: `docs/architecture/worktree.json` and `dev-environment.md` both
-exist and describe how this repo actually runs, not a generic template.
+exist and describe how this repo actually runs, not a generic template, and
+every shared-environment command the user named is a `confirm` entry.
 
 ### 6. Baseline main
 

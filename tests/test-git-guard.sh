@@ -36,6 +36,29 @@ PY
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
 
+# Like guard_rc but keeps the output: sets g_rc, g_out (stdout), g_err (stderr).
+guard_run() { # cmd [cwd]
+  python3 - "$1" "${2:-}" <<'PY' | /bin/bash "$guard" >"$tmpdir/g.out" 2>"$tmpdir/g.err"
+import json, sys
+cmd, cwd = sys.argv[1], sys.argv[2]
+d = {"tool_input": {"command": cmd}}
+if cwd:
+    d["cwd"] = cwd
+print(json.dumps(d))
+PY
+  g_rc=$?
+  g_out=$(cat "$tmpdir/g.out")
+  g_err=$(cat "$tmpdir/g.err")
+}
+
+assert_has() { # desc haystack needle
+  case "$2" in *"$3"*) ok "$1" ;; *) notok "$1 (missing: $3; got: $2)" ;; esac
+}
+
+assert_eq() { # desc expected actual
+  if [ "$2" = "$3" ]; then ok "$1"; else notok "$1 (expected: $2; got: $3)"; fi
+}
+
 # cwd-dependent fixtures: one repo on main, one on a feature branch. No
 # commits needed — `git branch --show-current` works right after init.
 mainrepo="$tmpdir/mainrepo"
@@ -148,6 +171,395 @@ fi
 printf '%s\n' "$tag" > "$debugrepo/untracked.txt"
 rc=$(guard_rc 'git status' "$debugrepo")
 assert_exit "plain git status allowed in tagged repo" 0 "$rc"
+
+# --- Rule 7: placeholder text in lines a commit would add --------------------
+# Fixtures are throwaway repos on a feature branch (rule 4 blocks main). Own
+# identity and no signing so the owner's git config never matters.
+mkrepo() { # dir -> init repo with identity, feature branch
+  mkdir -p "$1"
+  git -C "$1" init -q -b feature/x
+  git -C "$1" config user.email test@example.com
+  git -C "$1" config user.name Test
+  git -C "$1" config commit.gpgsign false
+  git -C "$1" config tag.gpgsign false
+}
+
+GJ='{"placeholders":[{"pattern":"x{6,}","paths":["src/"],"why":"filler text"}]}'
+PH=xxxxxxxxxxxx
+
+# mk7 dir [guards-json]: one commit holding src/a.txt (3 lines) and guards.json
+mk7() {
+  mkrepo "$1"
+  mkdir -p "$1/src" "$1/docs/architecture"
+  printf 'one\ntwo\nthree\n' > "$1/src/a.txt"
+  printf '%s\n' "${2:-$GJ}" > "$1/docs/architecture/guards.json"
+  git -C "$1" add -A
+  git -C "$1" commit -q -m init
+}
+
+r7="$tmpdir/r7staged"; mk7 "$r7"
+printf 'one\ntwo\n%s\nthree\n' "$PH" > "$r7/src/a.txt"
+git -C "$r7" add src/a.txt
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: staged placeholder blocked" 2 "$g_rc"
+assert_has "rule 7: names file:line and pattern/why" "$g_err" "  src/a.txt:3: $PH  [x{6,}: filler text]"
+assert_has "rule 7: message header" "$g_err" "Blocked: placeholder text in lines this commit would add (patterns from docs/architecture/guards.json)."
+
+r7="$tmpdir/r7unstaged"; mk7 "$r7"
+printf 'one\ntwo\nthree\n%s\n' "$PH" > "$r7/src/a.txt"
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: unstaged placeholder in tracked file blocked" 2 "$g_rc"
+assert_has "rule 7: unstaged hit has line 4" "$g_err" "src/a.txt:4:"
+
+r7="$tmpdir/r7untracked"; mk7 "$r7"
+printf 'ok\n%s\n' "$PH" > "$r7/src/new.txt"
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: untracked new file blocked" 2 "$g_rc"
+assert_has "rule 7: untracked hit file:line" "$g_err" "src/new.txt:2:"
+
+r7="$tmpdir/r7case"; mk7 "$r7"
+printf 'XXXXXXXX\n' > "$r7/src/new.txt"
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: case-insensitive match blocked" 2 "$g_rc"
+
+# A placeholder already in HEAD is never reported.
+r7="$tmpdir/r7head"; mk7 "$r7"
+printf 'one\n%s\nthree\n' "$PH" > "$r7/src/a.txt"
+git -C "$r7" add -A; git -C "$r7" commit -q -m old
+printf 'one\n%s\nthree\nclean new line\n' "$PH" > "$r7/src/a.txt"
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: line already in HEAD allowed" 0 "$g_rc"
+
+r7="$tmpdir/r7outside"; mk7 "$r7"
+printf '%s\n' "$PH" > "$r7/docs/x.txt"
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: placeholder outside paths allowed" 0 "$g_rc"
+
+r7="$tmpdir/r7clean"; mk7 "$r7"
+printf 'one\ntwo\nthree\nfour\n' > "$r7/src/a.txt"
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: clean change allowed" 0 "$g_rc"
+
+r7="$tmpdir/r7nocfg"; mkrepo "$r7"; mkdir -p "$r7/src"
+printf 'a\n' > "$r7/src/a.txt"; git -C "$r7" add -A; git -C "$r7" commit -q -m init
+printf '%s\n' "$PH" > "$r7/src/a.txt"
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: no guards.json allowed" 0 "$g_rc"
+
+r7="$tmpdir/r7confirm"; mk7 "$r7" '{"confirm":[{"pattern":"x","reason":"y"}]}'
+printf '%s\n' "$PH" > "$r7/src/a.txt"
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: guards.json with only a confirm key allowed" 0 "$g_rc"
+
+# Repo with no commit yet.
+r7="$tmpdir/r7fresh"; mkrepo "$r7"; mkdir -p "$r7/src" "$r7/docs/architecture"
+printf '%s\n' "$GJ" > "$r7/docs/architecture/guards.json"
+printf 'a\n%s\n' "$PH" > "$r7/src/a.txt"
+git -C "$r7" add -A
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: repo with no commit yet blocked" 2 "$g_rc"
+assert_has "rule 7: no-commit repo names file:line" "$g_err" "src/a.txt:2:"
+
+r7="$tmpdir/r7two"; mk7 "$r7" '{"placeholders":[{"pattern":"x{6,}","paths":["src/"],"why":"filler"},{"pattern":"tbd-text","paths":["src/"]}]}'
+printf '%s\nTBD-TEXT here\n' "$PH" > "$r7/src/b.txt"
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: two entries blocked" 2 "$g_rc"
+assert_has "rule 7: first entry's pattern and why" "$g_err" "src/b.txt:1: $PH  [x{6,}: filler]"
+assert_has "rule 7: second entry's pattern, no why" "$g_err" "src/b.txt:2: TBD-TEXT here  [tbd-text]"
+
+r7="$tmpdir/r7many"; mk7 "$r7"
+for i in $(seq 1 25); do printf '%s\n' "$PH"; done > "$r7/src/many.txt"
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: 25 hits blocked" 2 "$g_rc"
+assert_eq "rule 7: 20 hit lines listed" 20 "$(printf '%s\n' "$g_err" | grep -c '^  src/many.txt:')"
+assert_has "rule 7: remainder summarized" "$g_err" "  … and 5 more"
+
+r7="$tmpdir/r7badjson"; mk7 "$r7" 'not json {'
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: guards.json not JSON blocked" 2 "$g_rc"
+assert_has "rule 7: invalid JSON names guards.json" "$g_err" "docs/architecture/guards.json cannot be read"
+
+r7="$tmpdir/r7notlist"; mk7 "$r7" '{"placeholders":"x"}'
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: placeholders not a list blocked" 2 "$g_rc"
+
+bad7() { # desc json
+  r7="$tmpdir/r7bad$((++bad7n))"; mk7 "$r7" "$2"
+  guard_run 'git commit -m x' "$r7"
+  assert_exit "rule 7: $1 blocked" 2 "$g_rc"
+  assert_has "rule 7: $1 names the entry" "$g_err" "placeholders entry 1"
+}
+bad7n=0
+bad7 "entry missing paths" '{"placeholders":[{"pattern":"x"}]}'
+bad7 "entry with empty paths" '{"placeholders":[{"pattern":"x","paths":[]}]}'
+bad7 "entry with .. in a path" '{"placeholders":[{"pattern":"x","paths":["src/../etc"]}]}'
+bad7 "entry with absolute path" '{"placeholders":[{"pattern":"x","paths":["/etc"]}]}'
+bad7 "entry with invalid regex" '{"placeholders":[{"pattern":"(","paths":["src/"]}]}'
+
+# Folder named with glob characters is matched literally.
+r7="$tmpdir/r7glob"; mk7 "$r7" '{"placeholders":[{"pattern":"x{6,}","paths":["src/[id]/"]}]}'
+mkdir -p "$r7/src/[id]" "$r7/src/i"
+printf '%s\n' "$PH" > "$r7/src/[id]/p.txt"
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: glob-named folder caught" 2 "$g_rc"
+assert_has "rule 7: glob-named folder hit file" "$g_err" "src/[id]/p.txt:1:"
+rm -f "$r7/src/[id]/p.txt"; printf '%s\n' "$PH" > "$r7/src/i/p.txt"
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: glob char does not widen to src/i/" 0 "$g_rc"
+
+r7="$tmpdir/r7bin"; mk7 "$r7"
+printf '\377\376\000\001%s\n' "$PH" > "$r7/src/bin.dat"
+guard_run 'git commit -m x' "$r7"
+# A new binary file is skipped, as git's own diff skips a tracked one
+# ("Binary files differ"): bytes that happen to spell the pattern are not text.
+assert_exit "rule 7: untracked binary file (NUL byte) is not scanned" 0 "$g_rc"
+assert_eq "rule 7: no python traceback on binary" 0 "$(printf '%s' "$g_err" | grep -c Traceback)"
+
+# Text that is not valid UTF-8 (no NUL byte) is still text.
+r7="$tmpdir/r7latin"; mk7 "$r7"
+printf 'caf\351 %s\n' "$PH" > "$r7/src/latin.txt"
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: non-UTF-8 text file still checked" 2 "$g_rc"
+assert_has "rule 7: non-UTF-8 text file named with its line" "$g_err" "  src/latin.txt:1: "
+
+r7="$tmpdir/r7sub"; mk7 "$r7"
+mkdir -p "$r7/docs/deep"
+printf '%s\n' "$PH" > "$r7/src/new.txt"
+guard_run 'git commit -m x' "$r7/docs/deep"
+assert_exit "rule 7: commit from a subfolder checks whole repo" 2 "$g_rc"
+
+guard_run 'git status' "$r7"
+assert_exit "rule 7: git status not checked" 0 "$g_rc"
+
+# The index is what a plain commit takes: filler that is staged and then
+# fixed only in the working copy is still on its way into the commit.
+r7="$tmpdir/r7index"; mk7 "$r7"
+printf 'one\ntwo\n%s\nthree\n' "$PH" > "$r7/src/a.txt"
+git -C "$r7" add src/a.txt
+printf 'one\ntwo\nreal text\nthree\n' > "$r7/src/a.txt"
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: staged filler blocked though the working copy is clean" 2 "$g_rc"
+assert_has "rule 7: staged-only filler named with its line" "$g_err" "  src/a.txt:3: $PH  [x{6,}: filler text]"
+
+# Staged and unstaged copies of the same line are one hit, not two.
+r7="$tmpdir/r7once"; mk7 "$r7"
+printf 'one\ntwo\n%s\nthree\n' "$PH" > "$r7/src/a.txt"
+git -C "$r7" add src/a.txt
+guard_run 'git commit -m x' "$r7"
+assert_eq "rule 7: a line both staged and in the working copy is listed once" 1 "$(printf '%s\n' "$g_err" | grep -c 'src/a.txt:3:')"
+
+# The owner's git diff settings must not switch the check off.
+for setting in diff.noprefix diff.mnemonicPrefix; do
+  r7="$tmpdir/r7$setting"; mk7 "$r7"
+  git -C "$r7" config "$setting" true
+  printf 'one\ntwo\n%s\nthree\n' "$PH" > "$r7/src/a.txt"
+  guard_run 'git commit -am x' "$r7"
+  assert_exit "rule 7: still blocks with $setting=true" 2 "$g_rc"
+  assert_has "rule 7: file named with $setting=true" "$g_err" "  src/a.txt:3: $PH"
+done
+
+# File names git writes specially in a diff header: a space (trailing tab)
+# and a double quote (C-quoted).
+r7="$tmpdir/r7names"; mk7 "$r7"
+printf '%s\n' "$PH" > "$r7/src/my file.txt"
+printf '%s\n' "$PH" > "$r7/src/quo\"te.txt"
+git -C "$r7" add -A
+guard_run 'git commit -m x' "$r7"
+assert_has "rule 7: staged file with a space named exactly" "$g_err" "  src/my file.txt:1: $PH"
+assert_has "rule 7: staged file with a quote in its name is checked" "$g_err" "  src/quo\"te.txt:1: $PH"
+
+# A name with both an accent and a quote: git quotes it, and the accent must
+# survive the unquoting.
+r7="$tmpdir/r7uni"; mk7 "$r7"
+uni=$(printf 'caf\303\251"q.txt')
+printf '%s\n' "$PH" > "$r7/src/$uni"
+git -C "$r7" add -A
+guard_run 'git commit -m x' "$r7"
+assert_has "rule 7: staged file with an accent and a quote is checked" "$g_err" "  src/$uni:1: $PH"
+
+# diff.interHunkContext makes git print unchanged lines between two changes
+# even with no context asked for; line numbers must still be the file's.
+r7="$tmpdir/r7hunk"; mk7 "$r7"
+git -C "$r7" config diff.interHunkContext 3
+printf 'one\n%s\ntwo\n%s\nthree\n' "$PH" "$PH" > "$r7/src/a.txt"
+guard_run 'git commit -am x' "$r7"
+assert_has "rule 7: first line number right with interHunkContext" "$g_err" "  src/a.txt:2: $PH"
+assert_has "rule 7: second line number right with interHunkContext" "$g_err" "  src/a.txt:4: $PH"
+
+# git stores a symlink as the path it points to, never the file behind it.
+r7="$tmpdir/r7link"; mk7 "$r7"
+printf '%s\n' "$PH" > "$tmpdir/outside.txt"
+ln -s "$tmpdir/outside.txt" "$r7/src/link.txt"
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: new symlink is not read through to its target" 0 "$g_rc"
+ln -s "missing-$PH" "$r7/src/named.txt"
+guard_run 'git commit -m x' "$r7"
+assert_has "rule 7: new symlink's own target path is what is checked" "$g_err" "  src/named.txt:1: missing-$PH"
+
+# A path that matches nothing would switch the entry off without a word.
+for badpath in 'src/*.txt' 'scr/'; do
+  r7="$tmpdir/r7nopath"; rm -rf "$r7"
+  mk7 "$r7" "{\"placeholders\":[{\"pattern\":\"x{6,}\",\"paths\":[\"$badpath\"]}]}"
+  printf '%s\n' "$PH" > "$r7/src/new.txt"
+  guard_run 'git commit -m x' "$r7"
+  assert_exit "rule 7: path '$badpath' that does not exist blocks" 2 "$g_rc"
+  assert_has "rule 7: path '$badpath' named in the message" "$g_err" "placeholders entry 1 has a path that does not exist ($badpath)"
+done
+
+# A pattern python refuses with something other than re.error.
+r7="$tmpdir/r7overflow"
+mk7 "$r7" '{"placeholders":[{"pattern":"x{99999999999999999999}","paths":["src/"]}]}'
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: pattern python cannot compile blocks" 2 "$g_rc"
+assert_has "rule 7: uncompilable pattern names its entry" "$g_err" "placeholders entry 1 has a pattern that does not compile"
+
+# When the check itself cannot run, the commit is refused, not waved through.
+r7="$tmpdir/r7broken"; mk7 "$r7"
+printf 'not an index\n' > "$r7/.git/index"
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: check that cannot run blocks" 2 "$g_rc"
+assert_has "rule 7: says the check could not run" "$g_err" "Blocked: the placeholder check could not run"
+
+# The file that lists the patterns is never checked against them.
+r7="$tmpdir/r7self"
+mk7 "$r7" '{"placeholders":[{"pattern":"x{6,}","paths":["src/"]}]}'
+printf '%s\n' '{"placeholders":[{"pattern":"lorem ipsum","paths":["docs/","src/"],"why":"x"}]}' > "$r7/docs/architecture/guards.json"
+guard_run 'git commit -am x' "$r7"
+assert_exit "rule 7: guards.json naming its own pattern is allowed" 0 "$g_rc"
+
+# A merge brings lines the other branch already committed: not this commit's.
+r7="$tmpdir/r7merge"; mk7 "$r7"
+git -C "$r7" checkout -q -b other
+printf '%s\n' "$PH" > "$r7/src/theirs.txt"
+git -C "$r7" add -A; git -C "$r7" commit -q -m theirs
+git -C "$r7" checkout -q feature/x
+printf 'mine\n' > "$r7/src/mine.txt"
+git -C "$r7" add -A; git -C "$r7" commit -q -m mine
+git -C "$r7" merge -q --no-commit --no-ff other >/dev/null 2>&1
+guard_run 'git commit --no-edit' "$r7"
+assert_exit "rule 7: merge commit not blamed for the other branch's lines" 0 "$g_rc"
+printf '%s\n' "$PH" >> "$r7/src/mine.txt"
+guard_run 'git commit --no-edit' "$r7"
+assert_exit "rule 7: filler added while merging is still blocked" 2 "$g_rc"
+assert_has "rule 7: merge-time filler named" "$g_err" "  src/mine.txt:2: $PH"
+assert_eq "rule 7: the other branch's line is not listed" 0 "$(printf '%s\n' "$g_err" | grep -c 'theirs.txt')"
+
+# A move staged with git is not an addition.
+r7="$tmpdir/r7move"; mk7 "$r7"
+printf 'legacy %s\nmore\nlines\nhere\n' "$PH" > "$r7/src/old.txt"
+git -C "$r7" add -A; git -C "$r7" commit -q -m old
+git -C "$r7" mv src/old.txt src/moved.txt
+guard_run 'git commit -m x' "$r7"
+assert_exit "rule 7: staged move of old text allowed" 0 "$g_rc"
+
+# --- Rule 8: version check on gh pr create ----------------------------------
+# mk8 dir: plugin repo on a feature branch, tagged v0.1.0
+mk8() {
+  mkrepo "$1"
+  mkdir -p "$1/.claude-plugin" "$1/skills/x" "$1/docs"
+  printf '{"name":"demo","version":"0.1.0"}\n' > "$1/.claude-plugin/plugin.json"
+  printf 'skill\n' > "$1/skills/x/SKILL.md"
+  printf 'doc\n' > "$1/docs/a.md"
+  git -C "$1" add -A
+  git -C "$1" commit -q -m init
+  git -C "$1" tag v0.1.0
+}
+PRC='gh pr create --title t --body b'
+dec() { printf '%s' "$g_out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["hookSpecificOutput"]["permissionDecision"])'; }
+rsn() { printf '%s' "$g_out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["hookSpecificOutput"]["permissionDecisionReason"])'; }
+TAIL='and plugin.json is still 0.1.0. Installed copies update only when the version changes. Open this pull request without a version bump?'
+
+r8="$tmpdir/r8one"; mk8 "$r8"
+printf 'more\n' >> "$r8/skills/x/SKILL.md"; git -C "$r8" commit -q -am change
+guard_run "$PRC" "$r8"
+assert_exit "rule 8: unbumped change exits 0" 0 "$g_rc"
+assert_eq "rule 8: decision is ask" ask "$(dec)"
+assert_eq "rule 8: exact reason, one file" "se: files an installed copy runs changed since v0.1.0 (skills/x/SKILL.md), $TAIL" "$(rsn)"
+
+r8="$tmpdir/r8five"; mk8 "$r8"
+for f in e d c b a; do printf '%s\n' "$f" > "$r8/skills/x/$f.md"; done
+git -C "$r8" add -A; git -C "$r8" commit -q -m change
+guard_run "$PRC" "$r8"
+assert_eq "rule 8: exact reason, 5 files" "se: files an installed copy runs changed since v0.1.0 (skills/x/a.md, skills/x/b.md, skills/x/c.md and 2 more), $TAIL" "$(rsn)"
+
+r8="$tmpdir/r8bump"; mk8 "$r8"
+printf 'more\n' >> "$r8/skills/x/SKILL.md"
+printf '{"name":"demo","version":"0.1.1"}\n' > "$r8/.claude-plugin/plugin.json"
+git -C "$r8" commit -q -am bump
+guard_run "$PRC" "$r8"
+assert_exit "rule 8: bumped exits 0" 0 "$g_rc"
+assert_eq "rule 8: bumped prints nothing" "" "$g_out"
+
+r8="$tmpdir/r8docs"; mk8 "$r8"
+mkdir -p "$r8/tests"
+printf 'x\n' >> "$r8/docs/a.md"; printf 't\n' > "$r8/tests/t.sh"
+printf 'r\n' > "$r8/README.md"; printf 'c\n' > "$r8/CHANGELOG.md"
+git -C "$r8" add -A; git -C "$r8" commit -q -m docs
+guard_run "$PRC" "$r8"
+assert_exit "rule 8: non-runtime changes exit 0" 0 "$g_rc"
+assert_eq "rule 8: non-runtime changes print nothing" "" "$g_out"
+
+r8="$tmpdir/r8notag"; mkrepo "$r8"; mkdir -p "$r8/.claude-plugin"
+printf '{"name":"demo","version":"0.1.0"}\n' > "$r8/.claude-plugin/plugin.json"
+git -C "$r8" add -A; git -C "$r8" commit -q -m init
+guard_run "$PRC" "$r8"
+assert_exit "rule 8: no tag exits 0" 0 "$g_rc"
+assert_eq "rule 8: no tag prints nothing" "" "$g_out"
+
+r8="$tmpdir/r8noplugin"; mkrepo "$r8"
+printf 'a\n' > "$r8/a.txt"; git -C "$r8" add -A; git -C "$r8" commit -q -m init; git -C "$r8" tag v0.1.0
+printf 'b\n' > "$r8/b.txt"; git -C "$r8" add -A; git -C "$r8" commit -q -m two
+guard_run "$PRC" "$r8"
+assert_exit "rule 8: no plugin.json exits 0" 0 "$g_rc"
+assert_eq "rule 8: no plugin.json prints nothing" "" "$g_out"
+
+mkt() { # dir marketplace-json -> committed after the tag
+  printf '%s\n' "$2" > "$1/.claude-plugin/marketplace.json"
+  git -C "$1" add -A; git -C "$1" commit -q -m mkt
+}
+r8="$tmpdir/r8mkt1"; mk8 "$r8"
+mkt "$r8" '{"plugins":[{"name":"demo","version":"0.2.0"}]}'
+guard_run "$PRC" "$r8"
+assert_exit "rule 8: marketplace version mismatch blocked" 2 "$g_rc"
+assert_has "rule 8: mismatch message exact" "$g_err" "Blocked: .claude-plugin/marketplace.json says version 0.2.0 for 'demo' but plugin.json says 0.1.0. Make them the same before opening the pull request."
+
+r8="$tmpdir/r8mkt2"; mk8 "$r8"
+mkt "$r8" '{"plugins":[{"name":"demo"}]}'
+guard_run "$PRC" "$r8"
+assert_eq "rule 8: marketplace entry without version does not block" 0 "$g_rc"
+
+r8="$tmpdir/r8mkt3"; mk8 "$r8"
+mkt "$r8" '{"plugins":[{"name":"other","version":"9.9.9"}]}'
+guard_run "$PRC" "$r8"
+assert_eq "rule 8: marketplace entry for another plugin does not block" 0 "$g_rc"
+
+r8="$tmpdir/r8other"; mk8 "$r8"
+printf 'more\n' >> "$r8/skills/x/SKILL.md"; git -C "$r8" commit -q -am change
+guard_run 'gh pr view' "$r8"
+assert_eq "rule 8: gh pr view prints nothing" "" "$g_out"
+guard_run 'gh pr edit 5 --body x' "$r8"
+assert_exit "rule 8: gh pr edit exits 0" 0 "$g_rc"
+assert_eq "rule 8: gh pr edit prints nothing" "" "$g_out"
+guard_run 'gh pr create --title t --body "... Generated with Claude Code"' "$r8"
+assert_exit "rule 8: rule 2b still wins" 2 "$g_rc"
+
+r8="$tmpdir/r8dirty"; mk8 "$r8"
+printf 'more\n' >> "$r8/skills/x/SKILL.md"
+guard_run "$PRC" "$r8"
+assert_exit "rule 8: uncommitted change exits 0" 0 "$g_rc"
+assert_eq "rule 8: uncommitted change prints nothing" "" "$g_out"
+
+# The pull request carries commits, so the version read is the committed one.
+r8="$tmpdir/r8wtbump"; mk8 "$r8"
+printf 'more\n' >> "$r8/skills/x/SKILL.md"; git -C "$r8" commit -q -am change
+printf '{"name":"demo","version":"0.1.1"}\n' > "$r8/.claude-plugin/plugin.json"
+guard_run "$PRC" "$r8"
+assert_eq "rule 8: a bump that is not committed still asks" ask "$(dec 2>/dev/null)"
+
+r8="$tmpdir/r8wtmkt"; mk8 "$r8"
+printf '{"plugins":[{"name":"demo","version":"0.2.0"}]}\n' > "$r8/.claude-plugin/marketplace.json"
+guard_run "$PRC" "$r8"
+assert_exit "rule 8: a marketplace mismatch that is not committed does not block" 0 "$g_rc"
 
 # --- Sanity: an unrelated command is never touched --------------------------
 rc=$(guard_rc 'git status' "$featrepo")

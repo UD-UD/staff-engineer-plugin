@@ -572,6 +572,69 @@ assert_true "that worktree survives" "$([ -d "$featN" ] && echo 0 || echo 1)"
 git -C "$main" worktree remove "$featN"
 git -C "$main" branch -D feat-n >/dev/null 2>&1
 
+# --- teardown: several names in one command ---------------------------------
+# Each name goes through the same gates; a refusal on one never stops the rest.
+mk_merged() { # name — a merged worktree with a complete plan, tip on main
+  local n=$1 w="$main/.claude/worktrees/$1"
+  git -C "$main" worktree add -q -b "$n" "$w" main
+  mkdir -p "$w/docs/plan"
+  printf '# plan\n\n## TODO\n- [x] 1. the work\n' > "$w/docs/plan/$n.md"
+  git -C "$w" add "docs/plan/$n.md"
+  git -C "$w" commit -q -m "$n: plan"
+  git -C "$main" merge -q --no-ff -m "merge $n" "$n" >/dev/null
+  git -C "$w" reset --hard main >/dev/null 2>&1
+}
+mk_merged multi-ok
+mk_merged multi-dirty
+mk_merged multi-ok2
+mk_merged multi-ok3
+echo "changed" >> "$main/.claude/worktrees/multi-dirty/README.md"
+multiNo="$main/.claude/worktrees/multi-unmerged"
+git -C "$main" worktree add -q -b multi-unmerged "$multiNo" main
+echo w > "$multiNo/work.txt"
+git -C "$multiNo" add work.txt
+git -C "$multiNo" commit -q -m "unmerged work"
+
+out=$(cd "$main" && "$se" teardown multi-ok multi-dirty multi-unmerged 2>&1)
+rc=$?
+assert_exit "se teardown with a mix of names exits 1" 1 "$rc"
+assert_true "the clean merged worktree is removed" "$([ ! -d "$main/.claude/worktrees/multi-ok" ] && echo 0 || echo 1)"
+assert_true "the dirty worktree survives" "$([ -d "$main/.claude/worktrees/multi-dirty" ] && echo 0 || echo 1)"
+assert_true "the unmerged worktree survives" "$([ -d "$multiNo" ] && echo 0 || echo 1)"
+assert_contains "the dirty refusal is printed" "$out" "uncommitted changes"
+assert_contains "the unmerged refusal is printed" "$out" "is not merged into"
+assert_contains "summary lists the removed name" "$out" "removed (1): multi-ok"
+assert_contains "summary lists the refused names" "$out" "refused (2): multi-dirty multi-unmerged"
+
+# A refusal listed first does not stop a later removable name.
+out=$(cd "$main" && "$se" teardown multi-unmerged multi-ok2 2>&1)
+rc=$?
+assert_exit "a leading refusal still exits 1" 1 "$rc"
+assert_true "the later removable name is removed" "$([ ! -d "$main/.claude/worktrees/multi-ok2" ] && echo 0 || echo 1)"
+assert_contains "summary shows the later removal" "$out" "removed (1): multi-ok2"
+
+# Two removable names: both go, exit 0, a repeated name is handled once.
+mk_merged multi-ok4
+out=$(cd "$main" && "$se" teardown multi-ok3 multi-ok4 multi-ok3 2>&1)
+rc=$?
+assert_exit "two removable names exit 0" 0 "$rc"
+assert_true "first removable worktree gone" "$([ ! -d "$main/.claude/worktrees/multi-ok3" ] && echo 0 || echo 1)"
+assert_true "second removable worktree gone" "$([ ! -d "$main/.claude/worktrees/multi-ok4" ] && echo 0 || echo 1)"
+assert_contains "summary lists both removed, once each" "$out" "removed (2): multi-ok3 multi-ok4"
+assert_not_contains "no refusal summary when none refused" "$out" "refused ("
+
+# One name: no summary.
+mk_merged multi-solo
+out=$(cd "$main" && "$se" teardown multi-solo 2>&1)
+rc=$?
+assert_exit "one name still exits 0" 0 "$rc"
+assert_not_contains "one name prints no summary" "$out" "removed ("
+
+out=$(cd "$main" && "$se" teardown 2>&1)
+rc=$?
+assert_exit "no names is a usage error" 1 "$rc"
+assert_contains "usage shows the multi-name form" "$out" "se teardown <name> [<name> …]"
+
 # --- status: merged, but the plan still has unticked items ------------------
 # A branch that merged with open checklist items looks, on the board, exactly
 # like one whose plan is finished — and NEXT STEP then points at work that
@@ -1310,6 +1373,455 @@ assert_contains "pickup: a failed fetch names the branch" "$out" "could not fetc
 assert_contains "pickup: a failed fetch shows git's reason" "$out" "feat-local"
 assert_true "pickup: a failed fetch shows more than the headline" "$([ "$(printf '%s\n' "$out" | grep -c .)" -ge 2 ] && echo 0 || echo 1)"
 git -C "$hrepo" checkout -q feat-h
+
+# --- teardown: judged against a fresh origin --------------------------------
+# After a PR merges on GitHub the desk's origin/main and main are stale. teardown
+# fetches the base first, and deletes the branch on its own merge proof rather
+# than git's check against the main checkout's stale HEAD.
+tdfix() { # name -> builds $tdN/{origin.git,desk,other}; branch "feat-<name>" pushed, merged on origin from `other`
+  local n=$1 b="feat-$1"
+  tdo="$tmpdir/td-$n-origin.git" tdd="$tmpdir/td-$n-desk" tdx="$tmpdir/td-$n-other"
+  git init -q --bare -b main "$tdo"
+  git clone -q "$tdo" "$tdd" 2>/dev/null
+  git -C "$tdd" config user.email test@example.com
+  git -C "$tdd" config user.name Test
+  printf 'x\n' > "$tdd/a.txt"
+  git -C "$tdd" add a.txt && git -C "$tdd" commit -q -m init
+  git -C "$tdd" push -q -u origin main 2>/dev/null
+  git -C "$tdd" worktree add -q -b "$b" "$tdd/.claude/worktrees/$b" main
+  printf 'y\n' > "$tdd/.claude/worktrees/$b/b.txt"
+  git -C "$tdd/.claude/worktrees/$b" add b.txt
+  git -C "$tdd/.claude/worktrees/$b" commit -q -m "work on $b"
+  git -C "$tdd/.claude/worktrees/$b" push -q origin "$b" 2>/dev/null
+  git clone -q "$tdo" "$tdx" 2>/dev/null
+  git -C "$tdx" config user.email test@example.com
+  git -C "$tdx" config user.name Test
+  git -C "$tdx" merge -q --no-ff -m "merge $b" "origin/$b" >/dev/null
+  git -C "$tdx" push -q origin main 2>/dev/null
+}
+
+# 1. merged on origin, desk stale
+tdfix a
+mainbefore=$(git -C "$tdd" rev-parse main)
+out=$(cd "$tdd" && "$se" teardown feat-a 2>&1); rc=$?
+assert_exit "teardown: a branch merged on origin is torn down from a stale desk" 0 "$rc"
+assert_true "teardown (stale desk): worktree directory is gone" "$([ ! -d "$tdd/.claude/worktrees/feat-a" ] && echo 0 || echo 1)"
+assert_true "teardown (stale desk): local branch is gone" "$(git -C "$tdd" show-ref --verify -q refs/heads/feat-a && echo 1 || echo 0)"
+assert_true "teardown (stale desk): local main does not move" "$([ "$(git -C "$tdd" rev-parse main)" = "$mainbefore" ] && echo 0 || echo 1)"
+assert_not_contains "teardown (stale desk): no unreachable-origin note" "$out" "could not fetch main from origin"
+
+# 5. the board does not fetch
+tdfix e
+oebefore=$(git -C "$tdd" rev-parse origin/main)
+out=$(cd "$tdd" && "$se" 2>&1)
+assert_true "the board never fetches: origin/main is unchanged" "$([ "$(git -C "$tdd" rev-parse origin/main)" = "$oebefore" ] && echo 0 || echo 1)"
+
+# 2. origin unreachable, last fetch showed the merge
+tdfix b
+git -C "$tdd" fetch -q origin 2>/dev/null
+git -C "$tdd" remote set-url origin "$tmpdir/nowhere-b.git"
+out=$(cd "$tdd" && "$se" teardown feat-b 2>&1); rc=$?
+assert_exit "teardown (origin unreachable, merge already fetched): exits 0" 0 "$rc"
+assert_contains "teardown (origin unreachable): prints the note" "$out" "se teardown: could not fetch main from origin — judging against origin/main as it stands locally"
+assert_true "teardown (origin unreachable): worktree removed" "$([ ! -d "$tdd/.claude/worktrees/feat-b" ] && echo 0 || echo 1)"
+
+# 3. origin unreachable, last fetched state does not show the merge
+tdfix c
+git -C "$tdd" remote set-url origin "$tmpdir/nowhere-c.git"
+out=$(cd "$tdd" && "$se" teardown feat-c 2>&1); rc=$?
+assert_exit "teardown (origin unreachable, merge not fetched): refused" 1 "$rc"
+assert_contains "teardown (origin unreachable, stale): prints the note" "$out" "could not fetch main from origin"
+assert_contains "teardown (origin unreachable, stale): says not merged" "$out" "is not merged into"
+assert_true "teardown (origin unreachable, stale): worktree survives" "$([ -d "$tdd/.claude/worktrees/feat-c" ] && echo 0 || echo 1)"
+
+# 4. no origin remote
+tdfix d
+git -C "$tdd" fetch -q origin 2>/dev/null
+git -C "$tdd" merge -q --ff-only origin/main   # local main now carries the merge; removing origin drops origin/main
+git -C "$tdd" remote remove origin
+out=$(cd "$tdd" && "$se" teardown feat-d 2>&1); rc=$?
+assert_exit "teardown (no origin): exits 0" 0 "$rc"
+assert_true "teardown (no origin): worktree removed" "$([ ! -d "$tdd/.claude/worktrees/feat-d" ] && echo 0 || echo 1)"
+assert_not_contains "teardown (no origin): no unreachable-origin note" "$out" "could not fetch main from origin"
+
+# 6. the fetch honours core.sshCommand (with BatchMode added) and its
+#    GIT_SSH_COMMAND never leaks into a preDelete hook. The recording "ssh"
+#    always fails, so judgement falls back to the last fetched origin/main.
+tdfix f
+git -C "$tdd" fetch -q origin 2>/dev/null
+sshrec="$tmpdir/ssh-args.txt" sshbin="$tmpdir/fake-ssh.sh" hookrec="$tmpdir/hook-ssh.txt"
+{
+  printf '#!/bin/sh\n'
+  printf 'printf "%%s\\n" "$@" > "%s"\n' "$sshrec"
+  printf 'exit 1\n'
+} > "$sshbin"
+chmod +x "$sshbin"
+git -C "$tdd" remote set-url origin ssh://nohost.invalid/x.git
+git -C "$tdd" config core.sshCommand "$sshbin"
+printf 'docs/architecture/worktree.json\n' >> "$tdd/.git/info/exclude"
+mkdir -p "$tdd/docs/architecture" "$tdd/.claude/worktrees/feat-f/docs/architecture"
+printf '{"preDelete": ["printf %%s \\"${GIT_SSH_COMMAND:-unset}\\" > %s"]}\n' "$hookrec" \
+  > "$tdd/.claude/worktrees/feat-f/docs/architecture/worktree.json"
+printf '{}\n' > "$tdd/docs/architecture/worktree.json"
+out=$(cd "$tdd" && env -u GIT_SSH_COMMAND "$se" teardown feat-f 2>&1); rc=$?
+assert_exit "teardown (core.sshCommand): exits 0 on the last fetched state" 0 "$rc"
+assert_true "teardown (core.sshCommand): the configured ssh command was called" "$([ -f "$sshrec" ] && echo 0 || echo 1)"
+assert_contains "teardown (core.sshCommand): BatchMode was added to it" "$(cat "$sshrec" 2>/dev/null)" "-oBatchMode=yes"
+assert_true "teardown (core.sshCommand): the hook saw no GIT_SSH_COMMAND" "$([ "$(cat "$hookrec" 2>/dev/null)" = "unset" ] && echo 0 || echo 1)"
+
+# 7. a caller's GIT_SSH wrapper is honoured: the script adds its own
+#    GIT_SSH_COMMAND only when the caller set neither (it would outrank GIT_SSH).
+tdfix g
+git -C "$tdd" fetch -q origin 2>/dev/null
+gsrec="$tmpdir/gitssh-called.txt" gsbin="$tmpdir/fake-gitssh.sh"
+printf '#!/bin/sh\nprintf called > "%s"\nexit 1\n' "$gsrec" > "$gsbin"
+chmod +x "$gsbin"
+git -C "$tdd" remote set-url origin ssh://nohost.invalid/x.git
+out=$(cd "$tdd" && env -u GIT_SSH_COMMAND GIT_SSH="$gsbin" "$se" teardown feat-g 2>&1); rc=$?
+assert_true "teardown (GIT_SSH): the caller's GIT_SSH wrapper was called" "$([ -f "$gsrec" ] && echo 0 || echo 1)"
+
+# 8. origin reachable but without the base branch: the note says "could not
+#    fetch", never "could not reach", and nothing crashes.
+tdfix h
+git init -q --bare -b other "$tmpdir/td-nobase-origin.git"
+git -C "$tdd" remote set-url origin "$tmpdir/td-nobase-origin.git"
+out=$(cd "$tdd" && "$se" teardown feat-h 2>&1); rc=$?
+assert_contains "teardown (origin has no base branch): prints the fetch note" "$out" "se teardown: could not fetch main from origin — judging against origin/main as it stands locally"
+assert_not_contains "teardown (origin has no base branch): no 'reach' wording" "$out" "could not reach"
+assert_not_contains "teardown (origin has no base branch): no shell error" "$out" "line "
+
+# 9. GIT_SSH set by the caller AND core.sshCommand configured: git prefers
+#    core.sshCommand, so the no-prompt flags must still be added to it.
+tdfix i
+git -C "$tdd" fetch -q origin 2>/dev/null
+sshrec2="$tmpdir/ssh-args-i.txt" sshbin2="$tmpdir/fake-ssh-i.sh"
+{
+  printf '#!/bin/sh\n'
+  printf 'printf "%%s\\n" "$@" > "%s"\n' "$sshrec2"
+  printf 'exit 1\n'
+} > "$sshbin2"
+chmod +x "$sshbin2"
+git -C "$tdd" remote set-url origin ssh://nohost.invalid/x.git
+git -C "$tdd" config core.sshCommand "$sshbin2"
+out=$(cd "$tdd" && env -u GIT_SSH_COMMAND GIT_SSH=/usr/bin/false "$se" teardown feat-i 2>&1); rc=$?
+assert_true "teardown (GIT_SSH + core.sshCommand): the configured ssh command was called" "$([ -f "$sshrec2" ] && echo 0 || echo 1)"
+assert_contains "teardown (GIT_SSH + core.sshCommand): BatchMode was added to it" "$(cat "$sshrec2" 2>/dev/null)" "-oBatchMode=yes"
+
+# 10. origin unreachable and no origin/main ref at all: the note names the
+#     local base branch, and the judgement is made against it.
+tdfix j
+git -C "$tdd" fetch -q origin 2>/dev/null
+git -C "$tdd" merge -q --ff-only origin/main
+git -C "$tdd" update-ref -d refs/remotes/origin/main
+git -C "$tdd" remote set-url origin "$tmpdir/nowhere-j.git"
+out=$(cd "$tdd" && "$se" teardown feat-j 2>&1); rc=$?
+assert_exit "teardown (unreachable, no origin/main ref): exits 0 on local main" 0 "$rc"
+assert_contains "teardown (unreachable, no origin/main ref): the note names local main" "$out" "se teardown: could not fetch main from origin — judging against main as it stands locally"
+assert_true "teardown (unreachable, no origin/main ref): worktree removed" "$([ ! -d "$tdd/.claude/worktrees/feat-j" ] && echo 0 || echo 1)"
+
+# --- teardown: worktree.json `backup` / `backupDir` -------------------------
+# Declared gitignored paths are copied (and verified) into a stamped folder
+# just before removal, instead of refusing; anything undeclared still refuses.
+bkfix() { # name config-json -> $bkm (main checkout), $bkw (merged worktree "bk-<name>")
+  local n=$1 cfg=$2
+  bkm="$tmpdir/bk-$n" bkw="$tmpdir/bk-$n/.claude/worktrees/bk-$n"
+  mkdir -p "$bkm/docs/architecture"
+  git -C "$bkm" init -q -b main
+  git -C "$bkm" config user.email test@example.com
+  git -C "$bkm" config user.name Test
+  printf '.env\n*.db\nlocal/\nvault/\n' > "$bkm/.gitignore"
+  printf '%s\n' "$cfg" > "$bkm/docs/architecture/worktree.json"
+  printf 'x\n' > "$bkm/a.txt"
+  git -C "$bkm" add -A && git -C "$bkm" commit -q -m init
+  git -C "$bkm" worktree add -q -b "bk-$n" "$bkw" main
+  mkdir -p "$bkw/docs/plan"
+  printf '# plan\n\n## TODO\n- [x] 1. the work\n' > "$bkw/docs/plan/bk-$n.md"
+  git -C "$bkw" add "docs/plan/bk-$n.md"
+  git -C "$bkw" commit -q -m "plan"
+  git -C "$bkm" merge -q --no-ff -m "merge bk-$n" "bk-$n" >/dev/null
+  git -C "$bkw" reset --hard main >/dev/null 2>&1
+}
+bkcount() { # dir prefix -> number of entries named <prefix>*
+  find "$1" -maxdepth 1 -name "$2*" 2>/dev/null | wc -l | tr -d ' '
+}
+
+# 1. a declared unique file is backed up, verified, and the worktree goes
+bkd="$tmpdir/bk-out-1"
+bkfix 1 "{\"backup\": [{\"path\": \"app.db\", \"why\": \"local db\"}], \"backupDir\": \"$bkd\"}"
+printf 'rows\n' > "$bkw/app.db"
+out=$(cd "$bkm" && "$se" teardown bk-1 2>&1); rc=$?
+assert_exit "backup: a declared unique file does not block teardown" 0 "$rc"
+assert_true "backup: the worktree is gone" "$([ ! -d "$bkw" ] && echo 0 || echo 1)"
+assert_true "backup: exactly one stamped folder" "$([ "$(bkcount "$bkd" bk-1-)" = 1 ] && echo 0 || echo 1)"
+bkf=$(find "$bkd" -maxdepth 2 -name app.db | head -1)
+assert_true "backup: the copy has the same content" "$([ "$(cat "$bkf" 2>/dev/null)" = "rows" ] && echo 0 || echo 1)"
+assert_contains "backup: output says what was backed up" "$out" "backed up: app.db"
+
+# 2. a declared directory, one file nested
+bkd="$tmpdir/bk-out-2"
+bkfix 2 "{\"backup\": [\"vault\"], \"backupDir\": \"$bkd\"}"
+mkdir -p "$bkw/vault/deep"
+printf 'one\n' > "$bkw/vault/top.txt"
+printf 'two\n' > "$bkw/vault/deep/inner.txt"
+out=$(cd "$bkm" && "$se" teardown bk-2 2>&1); rc=$?
+assert_exit "backup: a declared directory does not block teardown" 0 "$rc"
+assert_true "backup: the directory's worktree is gone" "$([ ! -d "$bkw" ] && echo 0 || echo 1)"
+bkf=$(find "$bkd" -maxdepth 2 -name vault | head -1)
+assert_true "backup: top-level file arrived intact" "$([ "$(cat "$bkf/top.txt" 2>/dev/null)" = "one" ] && echo 0 || echo 1)"
+assert_true "backup: nested file arrived intact" "$([ "$(cat "$bkf/deep/inner.txt" 2>/dev/null)" = "two" ] && echo 0 || echo 1)"
+
+# 3. identical to main's copy: not copied, no folder
+bkd="$tmpdir/bk-out-3"
+bkfix 3 "{\"backup\": [\"app.db\"], \"backupDir\": \"$bkd\"}"
+printf 'same\n' > "$bkm/app.db"
+printf 'same\n' > "$bkw/app.db"
+out=$(cd "$bkm" && "$se" teardown bk-3 2>&1); rc=$?
+assert_exit "backup: a file identical to main's does not block teardown" 0 "$rc"
+assert_contains "backup: says it was the same as main" "$out" "same as main, not copied"
+assert_true "backup: no stamped folder when nothing needed copying" "$([ ! -e "$bkd" ] && echo 0 || echo 1)"
+assert_true "backup: identical-file worktree is gone" "$([ ! -d "$bkw" ] && echo 0 || echo 1)"
+
+# 4. an undeclared unique file refuses, and nothing is copied
+bkd="$tmpdir/bk-out-4"
+bkfix 4 "{\"backup\": [\"app.db\"], \"backupDir\": \"$bkd\"}"
+printf 'rows\n' > "$bkw/app.db"
+printf 'secret\n' > "$bkw/.env"
+out=$(cd "$bkm" && "$se" teardown bk-4 2>&1); rc=$?
+assert_exit "backup: an undeclared unique file still refuses" 1 "$rc"
+assert_contains "backup: refusal is the existing wording" "$out" "unique gitignored files with no git history"
+assert_contains "backup: it names the undeclared file" "$out" "  .env"
+assert_not_contains "backup: it does not name the declared file" "$out" "  app.db"
+assert_true "backup: the worktree survives" "$([ -d "$bkw" ] && echo 0 || echo 1)"
+assert_true "backup: no backup folder was created" "$([ ! -e "$bkd" ] && echo 0 || echo 1)"
+
+# 5. backupDir that cannot be created
+printf 'file\n' > "$tmpdir/bk-notadir"
+bkfix 5 "{\"backup\": [\"app.db\"], \"backupDir\": \"$tmpdir/bk-notadir/sub\"}"
+printf 'rows\n' > "$bkw/app.db"
+out=$(cd "$bkm" && "$se" teardown bk-5 2>&1); rc=$?
+assert_exit "backup: an uncreatable backupDir refuses" 1 "$rc"
+assert_contains "backup: failure message" "$out" "backup of app.db failed"
+assert_contains "backup: says nothing was removed" "$out" "nothing was removed"
+assert_true "backup: the worktree survives" "$([ -d "$bkw" ] && echo 0 || echo 1)"
+assert_true "backup: the file is still in it" "$([ "$(cat "$bkw/app.db" 2>/dev/null)" = "rows" ] && echo 0 || echo 1)"
+
+# 6. no backupDir: lands under <main>/scratchpad/worktree-backups
+bkfix 6 '{"backup": ["app.db"]}'
+printf 'rows\n' > "$bkw/app.db"
+out=$(cd "$bkm" && "$se" teardown bk-6 2>&1); rc=$?
+assert_exit "backup: default backupDir teardown exits 0" 0 "$rc"
+assert_true "backup: one stamped folder under the default location" \
+  "$([ "$(bkcount "$bkm/scratchpad/worktree-backups" bk-6-)" = 1 ] && echo 0 || echo 1)"
+bkf=$(find "$bkm/scratchpad/worktree-backups" -maxdepth 2 -name app.db | head -1)
+assert_true "backup: default-location copy has the content" "$([ "$(cat "$bkf" 2>/dev/null)" = "rows" ] && echo 0 || echo 1)"
+
+# 7. unsafe declared paths are config errors
+bkd="$tmpdir/bk-out-7"
+bkfix 7 "{\"backup\": [\"../outside\"], \"backupDir\": \"$bkd\"}"
+out=$(cd "$bkm" && "$se" teardown bk-7 2>&1); rc=$?
+assert_exit "backup: a .. entry refuses" 1 "$rc"
+assert_contains "backup: the .. entry is named" "$out" "../outside"
+assert_true "backup: .. worktree survives" "$([ -d "$bkw" ] && echo 0 || echo 1)"
+bkfix 8 "{\"backup\": [{\"path\": \"/etc/hosts\"}], \"backupDir\": \"$bkd\"}"
+out=$(cd "$bkm" && "$se" teardown bk-8 2>&1); rc=$?
+assert_exit "backup: an absolute entry refuses" 1 "$rc"
+assert_contains "backup: the absolute entry is named" "$out" "/etc/hosts"
+assert_true "backup: absolute worktree survives" "$([ -d "$bkw" ] && echo 0 || echo 1)"
+assert_true "backup: config errors create no backup folder" "$([ ! -e "$bkd" ] && echo 0 || echo 1)"
+
+# 8. a declared path that does not exist is skipped silently
+bkd="$tmpdir/bk-out-9"
+bkfix 9 "{\"backup\": [\"app.db\"], \"backupDir\": \"$bkd\"}"
+out=$(cd "$bkm" && "$se" teardown bk-9 2>&1); rc=$?
+assert_exit "backup: a missing declared path does not block teardown" 0 "$rc"
+assert_true "backup: no backup folder for a missing path" "$([ ! -e "$bkd" ] && echo 0 || echo 1)"
+
+# 9. a copy-declared file that differs from main, also declared in backup
+bkd="$tmpdir/bk-out-10"
+bkfix 10 "{\"copy\": [\".env\"], \"backup\": [\".env\"], \"backupDir\": \"$bkd\"}"
+printf 'main\n' > "$bkm/.env"
+printf 'worktree\n' > "$bkw/.env"
+out=$(cd "$bkm" && "$se" teardown bk-10 2>&1); rc=$?
+assert_exit "backup: a differing copy-declared file that is backed up is not refused" 0 "$rc"
+bkf=$(find "$bkd" -maxdepth 2 -name .env | head -1)
+assert_true "backup: the differing .env was preserved" "$([ "$(cat "$bkf" 2>/dev/null)" = "worktree" ] && echo 0 || echo 1)"
+assert_true "backup: its worktree is gone" "$([ ! -d "$bkw" ] && echo 0 || echo 1)"
+
+# 10. backupDir inside the worktree being removed would be deleted with it
+bkfix 11 '{"backup": ["app.db"], "backupDir": ".claude/worktrees/bk-11/vault/bk"}'
+printf 'rows\n' > "$bkw/app.db"
+out=$(cd "$bkm" && "$se" teardown bk-11 2>&1); rc=$?
+assert_exit "backup: a backupDir inside the worktree refuses" 1 "$rc"
+assert_contains "backup: says the backupDir is inside the worktree" "$out" "backupDir"
+assert_contains "backup: says nothing was removed (inside)" "$out" "refusing; nothing was removed"
+assert_true "backup: inside-backupDir worktree survives" "$([ -d "$bkw" ] && echo 0 || echo 1)"
+assert_true "backup: inside-backupDir file is untouched" "$([ "$(cat "$bkw/app.db" 2>/dev/null)" = "rows" ] && echo 0 || echo 1)"
+assert_true "backup: nothing was written inside the worktree" "$([ ! -e "$bkw/vault/bk" ] && echo 0 || echo 1)"
+
+# 11. a backup entry that is a symlink is copied as a real file, not left dangling
+bkd="$tmpdir/bk-out-12"
+bkfix 12 "{\"backup\": [\"link.db\"], \"backupDir\": \"$bkd\"}"
+printf 'real\n' > "$tmpdir/bk-real-12"
+ln -s "$tmpdir/bk-real-12" "$bkw/link.db"
+out=$(cd "$bkm" && "$se" teardown bk-12 2>&1); rc=$?
+assert_exit "backup: a symlink entry teardown exits 0" 0 "$rc"
+bkf=$(find "$bkd" -maxdepth 2 -name link.db | head -1)
+assert_true "backup: the symlink entry's copy is not itself a link" "$([ -n "$bkf" ] && [ ! -L "$bkf" ] && echo 0 || echo 1)"
+assert_true "backup: the symlink entry's copy has the target's content" "$([ "$(cat "$bkf" 2>/dev/null)" = "real" ] && echo 0 || echo 1)"
+
+# 12. a directory holding symlinks: copied as links, said out loud
+bkd="$tmpdir/bk-out-13"
+bkfix 13 "{\"backup\": [\"vault\"], \"backupDir\": \"$bkd\"}"
+mkdir -p "$bkw/vault"
+printf 'one\n' > "$bkw/vault/top.txt"
+ln -s top.txt "$bkw/vault/lnk"
+out=$(cd "$bkm" && "$se" teardown bk-13 2>&1); rc=$?
+assert_exit "backup: a directory with a symlink teardown exits 0" 0 "$rc"
+assert_contains "backup: the nested symlink is reported" "$out" "note: 1 symlink(s) inside vault were copied as links"
+bkf=$(find "$bkd" -maxdepth 2 -name vault | head -1)
+assert_true "backup: the nested symlink stayed a link" "$([ -L "$bkf/lnk" ] && echo 0 || echo 1)"
+
+# 13. a preDelete hook that commits on the branch must not have its commit deleted
+bkfix 14 '{"preDelete": ["git commit -q --allow-empty -m from-hook"]}'
+tip14=$(git -C "$bkm" rev-parse bk-14)
+out=$(cd "$bkm" && "$se" teardown bk-14 2>&1); rc=$?
+assert_exit "teardown: a branch that moved during preDelete refuses" 1 "$rc"
+assert_contains "teardown: names the moved branch" "$out" "branch 'bk-14' moved while preDelete ran — refusing; nothing was removed"
+assert_true "teardown: moved-branch worktree survives" "$([ -d "$bkw" ] && echo 0 || echo 1)"
+assert_true "teardown: the hook's commit is still on the branch" "$([ "$(git -C "$bkm" rev-parse bk-14)" != "$tip14" ] && echo 0 || echo 1)"
+
+# 14. the main checkout's worktree.json adds entries an older worktree never had
+bkd="$tmpdir/bk-out-15" bkd2="$tmpdir/bk-out-15-target"
+bkfix 15 "{\"backup\": [\"app.db\"], \"backupDir\": \"$bkd2\"}"
+printf '%s\n' "{\"backup\": [\"app.db\", \"note.db\"], \"backupDir\": \"$bkd\"}" > "$bkm/docs/architecture/worktree.json"
+printf 'rows\n' > "$bkw/app.db"
+printf 'notes\n' > "$bkw/note.db"
+out=$(cd "$bkm" && "$se" teardown bk-15 2>&1); rc=$?
+assert_exit "backup: entries from the main checkout's config are honoured" 0 "$rc"
+bkf=$(find "$bkd" -maxdepth 2 -name note.db | head -1)
+assert_true "backup: the main-only entry was copied" "$([ "$(cat "$bkf" 2>/dev/null)" = "notes" ] && echo 0 || echo 1)"
+assert_true "backup: the main's backupDir wins over the worktree's" "$([ ! -e "$bkd2" ] && echo 0 || echo 1)"
+assert_true "backup: an entry in both configs is copied once" "$([ "$(printf '%s\n' "$out" | grep -c 'backed up: app.db')" = 1 ] && echo 0 || echo 1)"
+bkfix 16 '{"backup": ["app.db"], "backupDir": "'"$tmpdir"'/bk-out-16"}'
+rm -f "$bkm/docs/architecture/worktree.json"
+printf 'rows\n' > "$bkw/app.db"
+out=$(cd "$bkm" && "$se" teardown bk-16 2>&1); rc=$?
+assert_exit "backup: a worktree-only config still works with no config in main" 0 "$rc"
+assert_true "backup: its entry was copied" "$([ "$(bkcount "$tmpdir/bk-out-16" bk-16-)" = 1 ] && echo 0 || echo 1)"
+
+# 15. ambiguous or overlapping entries are config errors
+i=0
+for badentry in '"."' '"./app.db"' '"a/./b"' '"a//b"'; do
+  i=$((i + 1))
+  bkfix "17$i" "{\"backup\": [$badentry], \"backupDir\": \"$tmpdir/bk-out-17\"}"
+  out=$(cd "$bkm" && "$se" teardown "bk-17$i" 2>&1); rc=$?
+  assert_exit "backup: entry $badentry refuses" 1 "$rc"
+  assert_contains "backup: entry $badentry says nothing was removed" "$out" "refusing; nothing was removed"
+  assert_true "backup: entry $badentry worktree survives" "$([ -d "$bkw" ] && echo 0 || echo 1)"
+done
+bkfix 18 "{\"backup\": [\"vault\", \"vault/deep\"], \"backupDir\": \"$tmpdir/bk-out-18\"}"
+out=$(cd "$bkm" && "$se" teardown bk-18 2>&1); rc=$?
+assert_exit "backup: overlapping entries refuse" 1 "$rc"
+assert_contains "backup: both overlapping entries are named" "$out" "'vault' and 'vault/deep'"
+assert_true "backup: overlapping-entries worktree survives" "$([ -d "$bkw" ] && echo 0 || echo 1)"
+
+# 16. several names: odd names neither glob nor split, counts are exact
+bkfix 19 '{}'
+out=$(cd "$bkm" && "$se" teardown 'x y' '*' bk-19 2>&1); rc=$?
+assert_exit "teardown (odd names): exits 1 when some refuse" 1 "$rc"
+assert_contains "teardown (odd names): exactly two refused" "$out" "refused (2): x y *"
+assert_contains "teardown (odd names): exactly one removed" "$out" "removed (1): bk-19"
+
+# 17. a relative backupDir resolves against the main checkout
+bkfix 20 '{"backup": ["app.db"], "backupDir": "rel-out"}'
+printf 'rows\n' > "$bkw/app.db"
+out=$(cd "$bkm" && "$se" teardown bk-20 2>&1); rc=$?
+assert_exit "backup: a relative backupDir teardown exits 0" 0 "$rc"
+assert_true "backup: the relative backupDir is under the main checkout" \
+  "$([ "$(bkcount "$bkm/rel-out" bk-20-)" = 1 ] && echo 0 || echo 1)"
+
+# 18. a declared directory identical to main's: not copied, no folder
+bkd="$tmpdir/bk-out-21"
+bkfix 21 "{\"backup\": [\"vault\"], \"backupDir\": \"$bkd\"}"
+mkdir -p "$bkm/vault/deep" "$bkw/vault/deep"
+printf 'one\n' | tee "$bkm/vault/top.txt" > "$bkw/vault/top.txt"
+printf 'two\n' | tee "$bkm/vault/deep/in.txt" > "$bkw/vault/deep/in.txt"
+out=$(cd "$bkm" && "$se" teardown bk-21 2>&1); rc=$?
+assert_exit "backup: a directory identical to main's does not block teardown" 0 "$rc"
+assert_contains "backup: says the directory was the same as main" "$out" "same as main, not copied: vault"
+assert_true "backup: no stamped folder for an identical directory" "$([ ! -e "$bkd" ] && echo 0 || echo 1)"
+
+# 19. a copy that cannot complete refuses with nothing removed (unreadable file)
+if [ "$(id -u)" != 0 ]; then
+  bkd="$tmpdir/bk-out-22"
+  bkfix 22 "{\"backup\": [\"vault\"], \"backupDir\": \"$bkd\"}"
+  mkdir -p "$bkw/vault"
+  printf 'one\n' > "$bkw/vault/secret.txt"
+  chmod 000 "$bkw/vault/secret.txt"
+  out=$(cd "$bkm" && "$se" teardown bk-22 2>&1); rc=$?
+  chmod 600 "$bkw/vault/secret.txt"
+  assert_exit "backup: an uncopyable file refuses" 1 "$rc"
+  assert_contains "backup: copy failure says nothing was removed" "$out" "backup of vault failed — refusing; nothing was removed"
+  assert_true "backup: copy-failure worktree survives" "$([ -d "$bkw" ] && echo 0 || echo 1)"
+fi
+
+# 20. case-variant backupDir inside the worktree (case-insensitive filesystems)
+mkdir -p "$tmpdir/caseprobe"
+if [ -e "$tmpdir/CASEPROBE" ]; then
+  bkfix 23 '{"backup": ["app.db"], "backupDir": ".claude/worktrees/BK-23/vault/bk"}'
+  printf 'rows\n' > "$bkw/app.db"
+  out=$(cd "$bkm" && "$se" teardown bk-23 2>&1); rc=$?
+  assert_exit "backup: a case-variant backupDir inside the worktree refuses" 1 "$rc"
+  assert_contains "backup: case-variant says nothing was removed" "$out" "refusing; nothing was removed"
+  assert_true "backup: case-variant worktree survives" "$([ -d "$bkw" ] && echo 0 || echo 1)"
+  assert_true "backup: case-variant file is untouched" "$([ "$(cat "$bkw/app.db" 2>/dev/null)" = "rows" ] && echo 0 || echo 1)"
+else
+  printf 'SKIP - backup: case-variant backupDir (case-sensitive filesystem)\n'
+fi
+
+# 21. a preDelete hook that commits + a backup entry: refused before any copy
+bkd="$tmpdir/bk-out-24"
+bkfix 24 "{\"backup\": [\"app.db\"], \"backupDir\": \"$bkd\", \"preDelete\": [\"git commit -q --allow-empty -m from-hook\"]}"
+printf 'rows\n' > "$bkw/app.db"
+out=$(cd "$bkm" && "$se" teardown bk-24 2>&1); rc=$?
+assert_exit "backup: a branch that moved during preDelete refuses (with a backup entry)" 1 "$rc"
+assert_contains "backup: moved-branch message" "$out" "branch 'bk-24' moved while preDelete ran — refusing; nothing was removed"
+assert_true "backup: moved-branch worktree survives" "$([ -d "$bkw" ] && echo 0 || echo 1)"
+assert_true "backup: no stamped backup folder was left behind" "$([ "$(bkcount "$bkd" bk-24)" = 0 ] && echo 0 || echo 1)"
+
+# 22. backupDir through .. below a folder that does not exist is refused
+bkfix 25 '{"backup": ["app.db"], "backupDir": "nonexist-25/../.claude/worktrees/bk-25/vault"}'
+printf 'rows\n' > "$bkw/app.db"
+out=$(cd "$bkm" && "$se" teardown bk-25 2>&1); rc=$?
+assert_exit "backup: a backupDir through .. below a missing folder refuses" 1 "$rc"
+assert_contains "backup: says it cannot be checked" "$out" "goes through .. below a folder that does not exist yet"
+assert_contains "backup: says nothing was removed (..)" "$out" "refusing; nothing was removed"
+assert_true "backup: .. refusal leaves the worktree" "$([ -d "$bkw" ] && echo 0 || echo 1)"
+assert_true "backup: .. refusal copied nothing" "$([ ! -e "$bkw/vault" ] && [ ! -e "$bkm/nonexist-25" ] && echo 0 || echo 1)"
+
+# 23. a backupDir under a folder that cannot be entered refuses instead of
+#     hanging. The alarm turns a hang into exit 142, which fails the assert.
+if [ "$(id -u)" != 0 ] && command -v perl >/dev/null 2>&1; then
+  bklock="$tmpdir/bk-locked-26"
+  bkfix 26 "{\"backup\": [\"app.db\"], \"backupDir\": \"$bklock/sub\"}"
+  printf 'rows\n' > "$bkw/app.db"
+  mkdir -p "$bklock" && chmod 000 "$bklock"
+  out=$(cd "$bkm" && perl -e 'alarm shift; exec @ARGV' 20 "$se" teardown bk-26 2>&1); rc=$?
+  chmod 700 "$bklock"
+  assert_exit "backup: a backupDir under an unenterable folder refuses" 1 "$rc"
+  assert_contains "backup: says the folder cannot be entered" "$out" "cannot be entered"
+  assert_contains "backup: says nothing was removed (unenterable)" "$out" "refusing; nothing was removed"
+  assert_true "backup: unenterable refusal leaves the worktree" "$([ -d "$bkw" ] && echo 0 || echo 1)"
+fi
+
+# 24. a preDelete hook that commits on a detached HEAD: the branch ref does
+#     not move, but removing the worktree would orphan that commit.
+bkfix 27 '{"preDelete": ["git checkout -q --detach && git commit -q --allow-empty -m from-hook"]}'
+out=$(cd "$bkm" && "$se" teardown bk-27 2>&1); rc=$?
+assert_exit "teardown: a hook that moves the worktree's HEAD refuses" 1 "$rc"
+assert_contains "teardown: says a preDelete hook moved HEAD" "$out" "a preDelete hook moved HEAD — refusing; nothing was removed"
+assert_true "teardown: moved-HEAD worktree survives" "$([ -d "$bkw" ] && echo 0 || echo 1)"
+assert_true "teardown: the hook's commit is still checked out" "$([ "$(git -C "$bkw" log -1 --format=%s 2>/dev/null)" = "from-hook" ] && echo 0 || echo 1)"
 
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -224,8 +224,17 @@ moments** (the worktree skill invokes `se env`, `se baseline`, and
 
 Three read-only checks sit beside them: `se context` (what every session
 loads at start, against Claude Code's limits — the board shows a one-line
-summary of it), `se plans` (finished plans waiting to be filed), and
+summary of it), `se plans` (finished plans waiting to be filed, and plan
+drafts waiting to be built), and
 `se codex` (whether the Codex CLI is ready, or switched off).
+
+A fourth, `se deliverables`, covers what a plan promises besides code. A
+checklist line that must produce a picture pack, a zip or a document names
+it (`… → deliverable: handoff/pictures.zip`), and the verb reports each one
+`ok`, `missing`, `empty`, `uncommitted` or `bad` (a path outside the repo,
+or a link). It exits 1 when one is not `ok`, and `/se:pr` runs it before a
+pull request. A folder is `ok` only when every file in it is committed,
+files git ignores included, so name the file itself where you can.
 
 ### The guardrails in action
 
@@ -268,6 +277,46 @@ Human co-author trailers, `--force-with-lease`, and normal commits all pass.
 
 </details>
 
+### Fences a project switches on
+
+Two more checks stay off until a project lists entries for them in
+`docs/architecture/guards.json` (`/se:setup` asks for them when it adopts a
+repo):
+
+```json
+{
+  "confirm": [
+    {"match": "pnpm deploy:dev", "env": "dev", "why": "Deploys the worker testers use"},
+    {"match": "wrangler deploy*--env production", "env": "prod"}
+  ],
+  "placeholders": [
+    {"pattern": "x{6,}", "paths": ["src/"], "why": "Filler left in a screen"}
+  ]
+}
+```
+
+- **`confirm`: you are asked before a command touches a shared
+  environment.** When a Bash command contains an entry's `match`, Claude
+  Code shows its own permission prompt, auto mode included: `se: this
+  command touches DEV. Matched "pnpm deploy:dev": Deploys the worker
+  testers use. Run it?` You answer it; the agent cannot.
+  `match` is text from the command, `*` stands for anything in between, and
+  it only counts as a whole word, so `deploy:dev` is not `deploy:devel`.
+  A worktree whose branch has no `guards.json` yet uses the main checkout's.
+- **`placeholders`: filler text does not get committed.** `git commit` is
+  refused when a line that is new since the last commit, in one of the
+  entry's `paths`, matches its `pattern` (a regular expression, any letter
+  case). Staged changes, unstaged changes and brand-new files are all read,
+  so filler in a file you were not about to commit is named too. `paths`
+  are folders or files as written, not globs, and one that does not exist
+  is refused. The message names each file and line; text already in the
+  last commit is left alone.
+
+One more check needs no setup. In a Claude Code plugin's own repo,
+`gh pr create` asks first when plugin files changed since the last `v*` tag
+and `plugin.json` still carries that tag's version, because installed copies
+update only when the version changes.
+
 ## Commands
 
 | Command | What it does |
@@ -279,13 +328,13 @@ Human co-author trailers, `--force-with-lease`, and normal commits all pass.
 | `/se:check-sins` | Adversarial pass: the read-only inquisitor assumes a plan or branch change is broken and reports at most 5 cited sins (Mortal / Venial / Unconfessed), what held, and a verdict; offered by `plan` and `pr` |
 | `/se:review` | Verified-findings-only review of the working diff plus a plan-conformance check (delegates to staff-reviewer) |
 | `/se:test` | Testing discipline: regression-test-first, right level, never weaken a test, three named anti-patterns to avoid |
-| `/se:debug` | Six-phase debugging loop: deterministic red command first, minimise, 3–5 falsifiable hypotheses, one variable at a time, regression test, cleanup |
+| `/se:debug` | Six-phase debugging loop: the stored target read first when the complaint is a mismatch, then a deterministic red command, minimise, 3–5 falsifiable hypotheses, one variable at a time, regression test, cleanup |
 | `/se:commit` | Atomic conventional commits; secret/debug-tag scan; no attribution, no bypasses |
 | `/se:pr` | Self-reviewed PR with why-focused description and risk callouts |
 | `/se:status` | Runs `se` and helps act on its anomalies |
 | `/se:handoff` | Leaving your desk: writes the plan's Handoff note, commits open work you have seen, runs `se handoff` to push and print the cloud route; in the cloud, hands back the same way |
 | `/se:retro` | User-invoked look-back at the session/branch; classifies each finding as mechanical (a guard rule, `se` verb, or test) or judgement (a principle or skill edit) |
-| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name>` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed; `se handoff` / `se pickup` push a branch to a cloud session and fast-forward its work back, refusing anything unsafe; `se codex` reports whether the Codex CLI is installed and logged in — all zero LLM tokens |
+| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name> [<name> …]` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal of one or several worktrees — no pull needed first, with a checked backup of the files `worktree.json` lists under `backup`); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed and plan drafts waiting to be built; `se deliverables` checks that the files a plan promises are committed; `se handoff` / `se pickup` push a branch to a cloud session and fast-forward its work back, refusing anything unsafe; `se codex` reports whether the Codex CLI is installed and logged in — all zero LLM tokens |
 
 **Optional Codex second opinion.** When the Codex CLI is installed and
 logged in (`se codex` says `ready`), `/se:plan`, `/se:pr`, `/se:review` and
@@ -339,7 +388,7 @@ your-project/
 ├── scratchpad/            # gitignored agent sandbox (baselines, artifacts, scripts)
 ├── docs/
 │   ├── architecture/      # complete overview: data flow, control flow,
-│   │                      # dev-environment.md, worktree.json (copy/symlink/postCreate/preDelete/baseline)
+│   │                      # dev-environment.md, worktree.json (copy/symlink/postCreate/preDelete/baseline/backup)
 │   │   └── glossary.md    # project vocabulary: term, meaning, Avoid: synonyms (created lazily)
 │   ├── decisions.md       # decision log, newest first
 │   └── plan/              # one implementation plan per worktree
@@ -353,10 +402,10 @@ staff-engineer-plugin/
 ├── .claude-plugin/          # plugin.json + marketplace.json
 ├── PRINCIPLES.md            # always-on principles (SessionStart hook cats this)
 ├── PRINCIPLES-SUBAGENT.md   # digest injected into every delegated agent
-├── scripts/se               # workflow CLI: status · env · baseline · teardown · debt · context · plans · handoff · pickup · codex
+├── scripts/se               # workflow CLI: status · env · baseline · teardown · debt · context · plans · deliverables · handoff · pickup · codex
 ├── skills/                  # setup · worktree · grill · plan · check-sins · review · test · debug · commit · pr · status · handoff · retro
 ├── agents/                  # builder (sonnet) · staff-reviewer · inquisitor · explainer (sonnet)
-├── hooks/                   # SessionStart + SubagentStart injections, se-on-path.sh, PreToolUse → git-guard.sh · scratchpad-guard.sh
+├── hooks/                   # SessionStart + SubagentStart injections, se-on-path.sh, PreToolUse → git-guard.sh · confirm-guard.sh · scratchpad-guard.sh
 ├── tests/                   # 283-assertion suite for the guards, the manifest, and every se verb
 ├── .github/workflows/       # the same suite on every push and PR (macOS with bash 3.2, and Ubuntu 24.04)
 └── assets/                  # README art
@@ -391,6 +440,17 @@ First draft, evolving fast. Honest edges:
 - git-guard regexes scan the whole command string, so a flag inside a quoted
   string can false-positive; `git commit -F file` messages aren't scanned.
 - The guard and `se` need `python3` on PATH.
+- The `confirm` prompt matches text in Bash commands. A deploy reached
+  through a wrapper script or alias the project did not list is not caught,
+  nor is one made through a tool other than Bash; a command that only
+  mentions the text (`grep "pnpm deploy:dev" README.md`) prompts too. A
+  `guards.json` that cannot be read switches the prompt off with a warning,
+  and refuses commits until it is fixed. The file is read from the repo of
+  the session's working directory, so a command that `cd`s into another
+  repo first is judged by the wrong file.
+- The `placeholders` check reads the working tree, as the debug-tag rule
+  does. A file moved with plain `mv` reads as a new file until the move is
+  staged, and the rule follows each branch's own `guards.json`.
 - The main-branch rule resolves the branch from the session's working
   directory; a command that `cd`s elsewhere first can evade it.
 - `se` can't see sessions started from a *subdirectory* of a worktree

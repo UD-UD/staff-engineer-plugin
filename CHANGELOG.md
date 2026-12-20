@@ -6,6 +6,66 @@ release first.
 
 ## [Unreleased]
 
+### Added
+
+- Cleanup in one go: `se teardown <a> <b> …` takes several worktrees. Each
+  goes through the same refusals as before, one refusal does not stop the
+  rest, and a summary says what was removed and what was refused.
+- `backup` in `worktree.json`: files and folders with no git history that
+  must outlive a worktree (a local database, a drifted settings file, the
+  scratch folder). At teardown `se` copies each one that differs from the
+  main checkout's copy to `<backupDir>/<name>-<date>-<time>/`, checks the
+  copy, and only then removes the worktree. `backupDir` defaults to
+  `scratchpad/worktree-backups`. Anything not listed still makes teardown
+  refuse.
+- Plan drafts stay findable: a plan written for this repository from a
+  session elsewhere is saved as `scratchpad/plan-draft-<name>.md`. The
+  board counts the drafts and `se plans` lists them.
+- You are asked before a command touches a shared environment. A project
+  lists its deploy and migrate commands under `confirm` in
+  `docs/architecture/guards.json`, each with the environment it touches. A
+  matching Bash command gets Claude Code's own permission prompt naming
+  that environment, auto mode included. `/se:setup` asks for the entries
+  when it adopts a repo.
+- Filler text a project lists is kept out of commits. Under `placeholders`
+  in the same file, each entry is a pattern and the folders it applies to;
+  `git commit` is refused when a line that is new since the last commit
+  matches, staged or not, and the message names the file and line. Off
+  until a project lists entries.
+- In a Claude Code plugin's own repo, `gh pr create` asks first when plugin
+  files changed since the last `v*` tag and `plugin.json` still carries
+  that tag's version. A marketplace entry whose version differs from
+  `plugin.json` is refused.
+- `se deliverables`: files a plan promises besides code are checked by a
+  script. A checklist line names the file (`deliverable: <path>`), and the
+  verb reports each one `ok`, `missing`, `empty`, `uncommitted` or `bad`,
+  exiting 1 when one is not `ok`. `/se:plan` writes the lines, `/se:pr`
+  runs the verb before a pull request, and the reviewer lists a failing one
+  under Plan conformance.
+
+### Changed
+
+- `se teardown` no longer needs `git pull` on main first. It fetches the
+  base branch from `origin` before judging "merged". The fetch never asks
+  for a password: it works with an ssh key or agent and with a credential
+  helper, and when it cannot fetch it says so and judges against what is
+  already local. It deletes the branch on its own proof that the branch is
+  contained in the base, so a stale local `main` no longer makes the delete
+  fail halfway.
+- The board prints one line for a finished worktree. A worktree it tells
+  you to tear down no longer also gets "no plan file" and "stale …
+  abandoned?".
+- `/se:debug` reads the stored target first when the complaint is "it does
+  not match" (a saved wording, a spec, a golden file) and shows the
+  difference before any change. When a run costs money it tries the free
+  check first and works to the budget you give for the task, asking once if
+  you gave none.
+- Principle 3 gains one line: removing a page or component, or
+  restructuring a flow, that the request did not name is said in one line
+  first. The builder agent stops and reports the same.
+- `/se:retro` takes Claude Code's Insights report as input for a look
+  across many sessions.
+
 ## [0.4.1] - 2026-12-05
 
 ### Fixed

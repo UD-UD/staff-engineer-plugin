@@ -27,9 +27,14 @@ A PR opened with known defects wastes the reviewer's pass.
   in the diff.
 - Commits tell a readable story; squash pure fixup noise if the project's
   workflow allows it.
+- Every file the plan promised is in the branch: run
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/se" deliverables`. It reads the
+  `deliverable: <path>` on the plan's checklist lines and exits 1 when one
+  is `missing`, `empty`, `uncommitted` or `bad`. Produce or commit what it
+  names, or take it to the user; never open the PR around it.
 
-**Done when:** tests pass, the diff is clean, and the commit history reads
-well.
+**Done when:** tests pass, the diff is clean, the commit history reads
+well, and `se deliverables` exits 0.
 
 ### 3. Offer a sin check (+ Codex)
 
@@ -120,6 +125,15 @@ go-ahead** before creating it. Then:
    project's default base branch unless told otherwise. Open as a draft
    when the work is explicitly work-in-progress; otherwise
    ready-for-review.
+
+   In a Claude Code plugin's own repo the git guard makes `gh pr create`
+   ask the user first when files an installed copy runs changed since the
+   last `v*` tag and `plugin.json` still carries that tag's version:
+   installed copies update only when the version changes. Say which case
+   this is before running it — one part of a release that bumps later (the
+   user approves the prompt), or a forgotten bump (bump it and commit
+   first). A marketplace entry whose version differs from `plugin.json` is
+   refused outright; make them the same.
 
 **Done when:** the user has said go, the plans are filed in the branch's
 last commit, and `gh pr view` shows the PR.

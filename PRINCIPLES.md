@@ -44,6 +44,8 @@ When editing existing code:
 - Don't refactor things that aren't broken — leave working code alone.
 - Match existing style, even if you'd do it differently.
 - If you notice unrelated dead code, mention it — don't delete it.
+- Removing a page or component, or restructuring a flow, the request
+  didn't name: say so in one line and wait.
 
 When your changes create orphans:
 - Remove imports/variables/functions that YOUR changes made unused.

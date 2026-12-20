@@ -153,6 +153,12 @@ Once approved, in projects using the standard layout:
   `worktree-fix-mobile-keyboard-and-touch.md`. `se` looks for the exact name
   first and this flattened one second, so either resolves — but pick the
   flattened one, or two agents will disagree about where the plan lives.
+- A plan for a **different repository** than this session's is saved in that
+  repository as `scratchpad/plan-draft-<name>.md`; its board and `se plans`
+  list it until a worktree picks it up. A doc or page may present the plan,
+  but the file is the plan — one that lives only in a page is found again
+  only by searching transcripts. If this session cannot write there, give
+  the user the path and the text to save.
 - End the plan file with a `## TODO` checklist: one `- [ ]` item per
   implementation step. **Implementation does not start until this checklist
   exists.** Check items off as each step completes (with a one-line note when
@@ -161,6 +167,16 @@ Once approved, in projects using the standard layout:
   the behaviour and its verify condition — what the step makes true,
   checkable — never file paths, which may be stale by the time a step is
   dispatched.
+- A step that must produce a file other than code (a picture pack, a zip, a
+  handoff or decisions document) is its own item and names that file as
+  `deliverable: <path>`: repo-relative, in backticks when it has a space,
+  on the item's own line or an indented line under it, one per line.
+  `- [ ] 6. Handoff pictures for the client → deliverable: handoff/pictures.zip`
+  It is the one path an item carries, because a script checks it:
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/se" deliverables` reports each as `ok`,
+  `missing`, `empty`, `uncommitted` or `bad`, and the `pr` skill opens no PR
+  while one is not `ok`. Name the file itself where you can: a folder is
+  `ok` only when every file in it is committed, ignored ones included.
 - Group the checklist into **waves**: steps in the same wave are independent
   (disjoint files, no ordering between them); waves run in order.
 
