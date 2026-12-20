@@ -50,7 +50,9 @@
 #   plans             plans in docs/plan/ whose work is over: `file` for a
 #                     finished plan whose branch merged or is gone (the next
 #                     PR moves it to docs/plan/archive/), `ask` for one left
-#                     with open items (the owner decides). Moves nothing.
+#                     with open items (the owner decides). Also lists plan
+#                     drafts (scratchpad/plan-draft-*.md in the main checkout).
+#                     Moves nothing.
 #   handoff           hand this branch to a Claude cloud session (or, inside
 #                     one, back to the desk). A cloud session clones only what
 #                     is pushed and none of the conversation, so this refuses
@@ -428,6 +430,17 @@ PY
 # board's per-worktree lines already cover it, and the pr step files its own
 # plan. Only local branches count: one that exists only on a remote reads as
 # gone, which at worst lists a plan a PR then shows the owner.
+# Plan drafts a session in another project saved into the main checkout's
+# scratchpad/: one repo-relative path per line. Only plan-draft-*.md directly
+# in that folder.
+plan_drafts() {
+  local f
+  for f in "$main_checkout"/scratchpad/plan-draft-*.md; do
+    [ -f "$f" ] && printf 'scratchpad/%s\n' "$(basename "$f")"
+  done
+  return 0
+}
+
 plan_backlog() {
   local dir="$root/docs/plan" f name br b open ticked why wt k
   [ -d "$dir" ] || return 0
@@ -730,6 +743,18 @@ except Exception:
     [ "${behind:-0}" -gt 0 ] 2>/dev/null && gitcol="$gitcol -$behind"
     commit_epoch=$(git -C "$p" log -1 --format=%ct 2>/dev/null || echo 0)
 
+    # A branch the board is about to tell the owner to tear down gets no
+    # "no plan" or "stale" nag: both are noise for finished work.
+    is_merged_b="" will_td=""
+    if [ "$b" != "$base" ] && [ "$b" != "(detached)" ]; then
+      if is_branch_merged "$b"; then
+        is_merged_b=1
+        [ "$dirty" -gt 0 ] || will_td=1
+      elif safe_to_teardown "$p" "$b"; then
+        will_td=1
+      fi
+    fi
+
     # --- plan TODO progress ---
     todo="-" next="-" todocolor="$C_DIM" open_n=0
     if [ "$b" != "$base" ] && [ "$b" != "(detached)" ]; then
@@ -745,7 +770,7 @@ except Exception:
         if [ "$(handoff_dir "$hand")" = "cloud" ]; then
           anomalies+=("$b — handed to the cloud $(handoff_date "$hand") → \`se pickup\` when back")
         fi
-      else
+      elif [ -z "$will_td" ]; then
         anomalies+=("$b — no plan file in docs/plan/ → start one with /se:plan")
       fi
     fi
@@ -787,7 +812,7 @@ except Exception:
     # fully ticked (covers the fast-forward-merge case).
     if [ "$b" != "$base" ] && [ "$b" != "(detached)" ]; then
       wtname=$(basename "$p")
-      if is_branch_merged "$b"; then
+      if [ -n "$is_merged_b" ]; then
         if [ "$dirty" -gt 0 ]; then
           anomalies+=("$b — MERGED but worktree has $dirty uncommitted file(s): inspect before anything else, never discard")
         else
@@ -800,14 +825,14 @@ except Exception:
         if [ "$open_n" -gt 0 ]; then
           anomalies+=("$b — MERGED with $open_n unticked plan item(s): tick them, or something shipped unfinished")
         fi
-      elif safe_to_teardown "$p" "$b"; then
+      elif [ -n "$will_td" ]; then
         anomalies+=("$b — TODO complete and branch merged → run \`se teardown $wtname\`")
       fi
     fi
     if [ "$b" = "(detached)" ]; then
       anomalies+=("$(basename "$p") — detached HEAD: no branch/plan mapping")
     fi
-    if [ "$b" != "$base" ] && [ "$commit_epoch" -lt $((now - 604800)) ] && [ "$last_epoch" -lt $((now - 604800)) ]; then
+    if [ "$b" != "$base" ] && [ -z "$will_td" ] && [ "$commit_epoch" -lt $((now - 604800)) ] && [ "$last_epoch" -lt $((now - 604800)) ]; then
       anomalies+=("$b — stale: no commits or sessions in 7+ days — abandoned?")
     fi
   done
@@ -822,6 +847,9 @@ except Exception:
   while IFS=$'\t' read -r action rel why; do
     [ "$action" = "ask" ] && anomalies+=("$rel — $why: you decide whether it is done")
   done <<< "$backlog"
+
+  n_drafts=$(plan_drafts | grep -c .)
+  [ "$n_drafts" -gt 0 ] && anomalies+=("$n_drafts plan draft(s) waiting in scratchpad/ → \`se plans\` lists them")
 
   if [ "${#anomalies[@]}" -gt 0 ]; then
     printf '\n%sAnomalies:%s\n' "$C_BOLD" "$C_RESET"
@@ -1503,15 +1531,21 @@ cmd_pickup() {
 }
 
 cmd_plans() {
-  local backlog action rel why
+  local backlog action rel why drafts
   backlog=$(plan_backlog)
-  if [ -z "$backlog" ]; then
+  drafts=$(plan_drafts)
+  if [ -z "$backlog" ] && [ -z "$drafts" ]; then
     printf '%sNo finished plans waiting in docs/plan/.%s\n' "$C_GREEN" "$C_RESET"
     exit 0
   fi
   while IFS=$'\t' read -r action rel why; do
+    [ -n "$action" ] || continue
     printf '%-5s %s  %s(%s)%s\n' "$action" "$rel" "$C_DIM" "$why" "$C_RESET"
   done <<< "$backlog"
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    printf '%-5s %s  %s(waiting to be built)%s\n' "draft" "$rel" "$C_DIM" "$C_RESET"
+  done <<< "$drafts"
   exit 0
 }
 
