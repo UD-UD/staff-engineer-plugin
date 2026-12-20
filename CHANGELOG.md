@@ -36,6 +36,12 @@ release first.
   files changed since the last `v*` tag and `plugin.json` still carries
   that tag's version. A marketplace entry whose version differs from
   `plugin.json` is refused.
+- `se deliverables`: files a plan promises besides code are checked by a
+  script. A checklist line names the file (`deliverable: <path>`), and the
+  verb reports each one `ok`, `missing`, `empty`, `uncommitted` or `bad`,
+  exiting 1 when one is not `ok`. `/se:plan` writes the lines, `/se:pr`
+  runs the verb before a pull request, and the reviewer lists a failing one
+  under Plan conformance.
 
 ### Changed
 
@@ -49,6 +55,16 @@ release first.
 - The board prints one line for a finished worktree. A worktree it tells
   you to tear down no longer also gets "no plan file" and "stale …
   abandoned?".
+- `/se:debug` reads the stored target first when the complaint is "it does
+  not match" (a saved wording, a spec, a golden file) and shows the
+  difference before any change. When a run costs money it tries the free
+  check first and works to the budget you give for the task, asking once if
+  you gave none.
+- Principle 3 gains one line: removing a page or component, or
+  restructuring a flow, that the request did not name is said in one line
+  first. The builder agent stops and reports the same.
+- `/se:retro` takes Claude Code's Insights report as input for a look
+  across many sessions.
 
 ## [0.4.1] - 2026-12-05
 
