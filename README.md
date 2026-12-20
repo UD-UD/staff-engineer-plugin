@@ -224,7 +224,8 @@ moments** (the worktree skill invokes `se env`, `se baseline`, and
 
 Three read-only checks sit beside them: `se context` (what every session
 loads at start, against Claude Code's limits — the board shows a one-line
-summary of it), `se plans` (finished plans waiting to be filed), and
+summary of it), `se plans` (finished plans waiting to be filed, and plan
+drafts waiting to be built), and
 `se codex` (whether the Codex CLI is ready, or switched off).
 
 ### The guardrails in action
@@ -285,7 +286,7 @@ Human co-author trailers, `--force-with-lease`, and normal commits all pass.
 | `/se:status` | Runs `se` and helps act on its anomalies |
 | `/se:handoff` | Leaving your desk: writes the plan's Handoff note, commits open work you have seen, runs `se handoff` to push and print the cloud route; in the cloud, hands back the same way |
 | `/se:retro` | User-invoked look-back at the session/branch; classifies each finding as mechanical (a guard rule, `se` verb, or test) or judgement (a principle or skill edit) |
-| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name>` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed; `se handoff` / `se pickup` push a branch to a cloud session and fast-forward its work back, refusing anything unsafe; `se codex` reports whether the Codex CLI is installed and logged in — all zero LLM tokens |
+| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name> [<name> …]` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal of one or several worktrees — no pull needed first, with a checked backup of the files `worktree.json` lists under `backup`); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed and plan drafts waiting to be built; `se handoff` / `se pickup` push a branch to a cloud session and fast-forward its work back, refusing anything unsafe; `se codex` reports whether the Codex CLI is installed and logged in — all zero LLM tokens |
 
 **Optional Codex second opinion.** When the Codex CLI is installed and
 logged in (`se codex` says `ready`), `/se:plan`, `/se:pr`, `/se:review` and
@@ -339,7 +340,7 @@ your-project/
 ├── scratchpad/            # gitignored agent sandbox (baselines, artifacts, scripts)
 ├── docs/
 │   ├── architecture/      # complete overview: data flow, control flow,
-│   │                      # dev-environment.md, worktree.json (copy/symlink/postCreate/preDelete/baseline)
+│   │                      # dev-environment.md, worktree.json (copy/symlink/postCreate/preDelete/baseline/backup)
 │   │   └── glossary.md    # project vocabulary: term, meaning, Avoid: synonyms (created lazily)
 │   ├── decisions.md       # decision log, newest first
 │   └── plan/              # one implementation plan per worktree

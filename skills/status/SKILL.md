@@ -16,7 +16,10 @@ The board is deterministic — never re-derive by hand what the script prints.
    overlay only.
 3. Your job is what the script can't do — act on its anomaly lines when the
    user wants:
-   - merged-but-not-torn-down → safe teardown (worktree skill, step 5).
+   - merged-but-not-torn-down → safe teardown (worktree skill, step 5);
+     several at once go in one `se teardown <a> <b> …`.
+   - plan drafts waiting → `se plans` names them; offer to start the
+     worktree for one (worktree skill, step 4).
    - MERGED with unticked plan items → the checklist and the merge disagree.
      Check each open item against what actually landed: tick the ones that
      shipped (with a one-line note), and report any that really did not —

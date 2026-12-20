@@ -49,7 +49,7 @@ Every project is self-contained in its directory:
   *complete* project picture: data flow, control flow, module/architecture
   mappings, `dev-environment.md` (how to run dev/test envs, including
   per-worktree isolation knobs), and `worktree.json` (machine-readable
-  worktree setup: `copy`/`symlink`/`postCreate`/`preDelete`/`baseline`
+  worktree setup: `copy`/`symlink`/`postCreate`/`preDelete`/`baseline`/`backup`
   entries, each annotated with why it's there — the worktree skill creates
   and maintains it). If understanding the project requires reading source
   cold, this folder is incomplete.
@@ -257,7 +257,8 @@ old fat file has a named new home, and the context-budget test passes.
 
 - `docs/architecture/worktree.json` from what the repo shows: env files to
   `copy`, the install command for `postCreate`, services to stop in
-  `preDelete` — annotate each entry with why it's there.
+  `preDelete`, local databases and other files made in a worktree that must
+  outlive it in `backup` — annotate each entry with why it's there.
 - `docs/architecture/dev-environment.md`: how to run dev and tests, and
   which hardcoded ports/DB paths must become env-configurable before
   worktrees can run in parallel — propose those as separate small changes.

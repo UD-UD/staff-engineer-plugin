@@ -6,6 +6,35 @@ release first.
 
 ## [Unreleased]
 
+### Added
+
+- Cleanup in one go: `se teardown <a> <b> …` takes several worktrees. Each
+  goes through the same refusals as before, one refusal does not stop the
+  rest, and a summary says what was removed and what was refused.
+- `backup` in `worktree.json`: files and folders with no git history that
+  must outlive a worktree (a local database, a drifted settings file, the
+  scratch folder). At teardown `se` copies each one that differs from the
+  main checkout's copy to `<backupDir>/<name>-<date>-<time>/`, checks the
+  copy, and only then removes the worktree. `backupDir` defaults to
+  `scratchpad/worktree-backups`. Anything not listed still makes teardown
+  refuse.
+- Plan drafts stay findable: a plan written for this repository from a
+  session elsewhere is saved as `scratchpad/plan-draft-<name>.md`. The
+  board counts the drafts and `se plans` lists them.
+
+### Changed
+
+- `se teardown` no longer needs `git pull` on main first. It fetches the
+  base branch from `origin` before judging "merged". The fetch never asks
+  for a password: it works with an ssh key or agent and with a credential
+  helper, and when it cannot fetch it says so and judges against what is
+  already local. It deletes the branch on its own proof that the branch is
+  contained in the base, so a stale local `main` no longer makes the delete
+  fail halfway.
+- The board prints one line for a finished worktree. A worktree it tells
+  you to tear down no longer also gets "no plan file" and "stale …
+  abandoned?".
+
 ## [0.4.1] - 2026-12-05
 
 ### Fixed

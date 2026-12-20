@@ -153,6 +153,12 @@ Once approved, in projects using the standard layout:
   `worktree-fix-mobile-keyboard-and-touch.md`. `se` looks for the exact name
   first and this flattened one second, so either resolves — but pick the
   flattened one, or two agents will disagree about where the plan lives.
+- A plan for a **different repository** than this session's is saved in that
+  repository as `scratchpad/plan-draft-<name>.md`; its board and `se plans`
+  list it until a worktree picks it up. A doc or page may present the plan,
+  but the file is the plan — one that lives only in a page is found again
+  only by searching transcripts. If this session cannot write there, give
+  the user the path and the text to save.
 - End the plan file with a `## TODO` checklist: one `- [ ]` item per
   implementation step. **Implementation does not start until this checklist
   exists.** Check items off as each step completes (with a one-line note when

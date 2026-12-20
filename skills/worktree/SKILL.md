@@ -78,9 +78,9 @@ survives even when nobody remembers it:
 ```
 
 Keys are top-level and all optional: `copy`, `symlink`, `postCreate`,
-`preDelete`, `baseline`. Each entry is either an object (`why` optional but
-encouraged) or a bare string shorthand (`"npm ci"` instead of
-`{"run": "npm ci"}`). A `run` entry is a shell command `se` executes; a
+`preDelete`, `baseline`, `backup` (with its `backupDir`). Each entry is
+either an object (`why` optional but encouraged) or a bare string shorthand
+(`"npm ci"` instead of `{"run": "npm ci"}`). A `run` entry is a shell command `se` executes; a
 `check` entry is prose for a human — `se` prints it, never runs it.
 
 - `copy` — untracked files the worktree needs (env files, local certs),
@@ -95,6 +95,17 @@ encouraged) or a bare string shorthand (`"npm ci"` instead of
 - `preDelete` — commands (or manual `check` prompts) run before teardown
   (stop this worktree's containers and dev servers; flag anything a human
   should look at first).
+- `backup` — files or directories with no git history that must outlive
+  the worktree (a local database, a settings file that drifted, the
+  scratch folder): `{"path": ".data", "why": "…"}`. At teardown `se` copies
+  each one that differs from the main checkout's copy to
+  `<backupDir>/<name>-<date>-<time>/`, checks the copy, and only then
+  removes the worktree. `backupDir` is a top-level string, relative to the
+  main checkout or absolute, outside the worktrees (teardown refuses one
+  inside the worktree it is removing); default
+  `scratchpad/worktree-backups`. No globs, no overlapping entries. The
+  list is read from the main checkout's file as well as the worktree's.
+  Anything precious that is *not* listed still makes teardown refuse.
 - `baseline` — see step 3.
 
 Run **`se env`** (idempotent, `se help` lists what it does), then apply the
@@ -144,10 +155,13 @@ command.
 
 Create `docs/plan/<branch-name>.md` using the plan skill, replacing every
 character outside `[A-Za-z0-9._-]` in the branch name with `-` (native
-worktree branches carry a `+`). One plan file per worktree — that is all
-`docs/plan/` ever contains. The plan ends with its
-`## TODO` checklist; **implementation starts only after the checklist
-exists and the user has approved the plan** — the checklist existing is not
+worktree branches carry a `+`). When this worktree builds a draft that
+`se plans` lists (`scratchpad/plan-draft-*.md` in the main checkout), the
+plan file starts from it; once the plan file holds it, tell the user the
+draft can go and delete it on their word. One plan file per worktree — that
+is all `docs/plan/` ever contains. The plan ends with its `## TODO`
+checklist; **implementation starts only after the checklist exists and the
+user has approved the plan** — the checklist existing is not
 the approval. Items get checked off as steps complete.
 
 **Done when:** `docs/plan/<branch>.md` exists, ends with a `## TODO`, and
@@ -160,8 +174,12 @@ directory, so it is its own stage gate: say the merge landed and what you
 are about to remove, then **wait for the user's go-ahead**. Then delete the
 worktree — safely, in this order:
 
-1. Confirm the merge actually landed: the branch appears in
-   `git branch --merged main`.
+1. Confirm the merge actually landed. `se teardown` does this itself: it
+   fetches the base branch from `origin` first, so no pull is needed, and
+   says so when `origin` cannot be reached. Several finished worktrees:
+   read the list off the board, confirm it with the user in one line, and
+   pass every name to one `se teardown <a> <b> …` — a refusal on one does
+   not stop the rest.
 2. Tick the final TODO items in the branch's plan —
    `docs/plan/archive/<branch-name>.md` once the PR filed it,
    `docs/plan/<branch-name>.md` before; the merged plan file stays as the
@@ -175,12 +193,17 @@ worktree — safely, in this order:
 4. Otherwise, run **`se teardown <name>`**. It refuses — never `--force` —
    when the worktree is dirty, unmerged, the caller is inside it, or a
    `copy`-declared file or other gitignored file unique to this worktree
-   would be lost; read what it reports rather than second-guessing it. If
+   would be lost and is not listed under `backup`; read what it reports
+   rather than second-guessing it. A refusal over a file worth keeping
+   every time: copy it out by hand this once, and propose adding it to
+   `backup` as a small change of its own — teardown reads the list from
+   the main checkout as well as the worktree, so once main has the entry
+   it covers worktrees that already exist. If
    it finds something real left uncommitted: never discard it silently —
    commit it to the feature branch as an explicit WIP commit or stash it,
    and tell the user what you found and where you put it. Once clean, it
-   runs the `preDelete` hooks, removes the worktree, deletes the branch,
-   and prunes.
+   runs the `preDelete` hooks, copies the `backup` entries, removes the
+   worktree, deletes the branch, and prunes.
 5. Update the memory notes that still call this work in flight. `se
    teardown` lists the notes in the project's memory folder naming the
    branch or worktree (after `ExitWorktree`, search that folder for the
@@ -188,9 +211,10 @@ worktree — safely, in this order:
    and move its `MEMORY.md` line out of any "in flight" group. Delete a
    note only when the user says so.
 
-Anything precious and gitignored (a local secret, a local `*.db` snapshot)
-belongs in `worktree.json`'s `copy` list, not just in a comment or your
-memory — that's what makes `se teardown`'s refusal mechanical instead of
+Anything precious and gitignored belongs in `worktree.json`, not just in a
+comment or your memory: in `copy` when every worktree needs it from main (a
+local secret), in `backup` when it is made in the worktree and must outlive
+it (a local `*.db`). That's what makes `se teardown` mechanical instead of
 hoping someone remembers to check first.
 
 **Done when:** `git worktree list` no longer shows it, `git branch` no
