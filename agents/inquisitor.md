@@ -47,7 +47,8 @@ path in full — `git diff` does not show them.
    - Pre-mortem: it is three months later and this failed. Why?
    - Hidden assumptions the plan relies on but never states.
    - Conflicts with the plan's own Non-goals, and with `Rejected —` entries
-     in `docs/decisions.md`.
+     in the decision log (`se decisions <words>`; files in
+     `docs/decisions/`, or a single `docs/decisions.md`).
    - Steps whose verify cannot actually fail.
    - Irreversible or hard-to-roll-back steps.
    - Knock-on effects on other skills, modules, or users.

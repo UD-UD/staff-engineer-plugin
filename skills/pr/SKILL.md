@@ -33,9 +33,15 @@ opening the PR. A PR opened with known defects wastes the reviewer's pass.
   `deliverable: <path>` on the plan's checklist lines and exits 1 when one
   is `missing`, `empty`, `uncommitted` or `bad`. Produce or commit what it
   names, or take it to the user; never open the PR around it.
+- The decisions this branch records are in shape: run
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/se" decisions check`. It exits 1 on a new
+  entry over 40 lines, a bad file name, a `Replaced by:` that points nowhere,
+  or a new entry in `docs/decisions.md` once `docs/decisions/` exists. Shorten
+  an entry by moving test results and build notes to the plan file, never by
+  dropping the why.
 
 **Done when:** tests pass, the diff is clean, the commit history reads
-well, and `se deliverables` exits 0.
+well, and `se deliverables` and `se decisions check` exit 0.
 
 ### 3. Offer a sin check (+ Codex)
 

@@ -39,7 +39,7 @@ Date it with `date +%F`, and write `→ local` when handing back from the
 cloud. The note is pushed, so it holds nothing secret. Write plain sentences
 and never `- [ ]`, which `se` counts as a TODO item. Fill every part; write
 "none" rather than dropping one. A decision that passes the
-`docs/decisions.md` gates goes there now, not only in the note.
+`plan` skill's gates goes in the decision log now, not only in the note.
 
 **Done when:** the plan's last Handoff heading is today's and points the
 right way, with all four parts filled.
