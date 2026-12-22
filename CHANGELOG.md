@@ -6,6 +6,8 @@ release first.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
 ### Added
 
 - `se decisions <words>` finds past decisions: every word must appear, title
