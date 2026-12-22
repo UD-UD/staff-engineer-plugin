@@ -6,6 +6,8 @@ release first.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-23
+
 ### Changed
 
 - The staff-reviewer judges the code without the author's reasoning, as the
