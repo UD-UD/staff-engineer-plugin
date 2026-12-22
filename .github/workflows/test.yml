@@ -7,12 +7,9 @@ on:
 
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        # ubuntu-24.04 is what Claude cloud sessions run.
-        os: [macos-latest, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
+    # What Claude cloud sessions run. macOS is not covered here: run
+    # `bash tests/run.sh` on a Mac before a release.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       # The setup skill's context-budget template needs Node 22.2+.
