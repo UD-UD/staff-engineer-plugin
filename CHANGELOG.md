@@ -26,6 +26,17 @@ release first.
   test results and build notes. Adopting a repo also looks for project rules
   that order an entry for every fix.
 
+### Fixed
+
+- `se teardown` no longer deletes tracked source files. Clearing an ignored
+  folder such as `packages/core/dist` removed all of `packages/`, after which
+  git refused the removal and left a damaged worktree. Only ignored files are
+  cleared now, and when one cannot be deleted teardown stops while the
+  worktree is still intact.
+- `se teardown` refuses a locked worktree, or one with a checked-out
+  submodule, before it clears anything. git refuses both, but only after the
+  ignored files (a local `.env`, `node_modules`) were already gone.
+
 ## [0.5.1] - 2026-12-23
 
 ### Changed

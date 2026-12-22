@@ -1519,6 +1519,95 @@ assert_exit "teardown (unreachable, no origin/main ref): exits 0 on local main" 
 assert_contains "teardown (unreachable, no origin/main ref): the note names local main" "$out" "se teardown: could not fetch main from origin — judging against main as it stands locally"
 assert_true "teardown (unreachable, no origin/main ref): worktree removed" "$([ ! -d "$tdd/.claude/worktrees/feat-j" ] && echo 0 || echo 1)"
 
+# --- teardown: ignored leftovers inside source folders ----------------------
+# Clearing packages/core/dist once took all of packages/ with it, tracked
+# source included: the sweep cut each ignored path down to its top folder.
+srcfix() { # name [preDelete command] -> $sm (main checkout), $sw (merged worktree with leftovers)
+  sm="$tmpdir/src-$1" sw="$tmpdir/src-$1/.claude/worktrees/src-$1"
+  mkdir -p "$sm/packages/core/src" "$sm/packages/core/dist"
+  git -C "$sm" init -q -b main
+  git -C "$sm" config user.email test@example.com
+  git -C "$sm" config user.name Test
+  printf 'dist/\nnode_modules/\n.env\n.claude/worktrees/\n' > "$sm/.gitignore"
+  mkdir -p "$sm/docs/architecture"
+  printf '{"preDelete": ["%s"]}\n' "${2:-true}" > "$sm/docs/architecture/worktree.json"
+  printf 'source\n' > "$sm/packages/core/src/a.ts"
+  printf 'tracked\n' > "$sm/packages/core/dist/kept.js"
+  git -C "$sm" add -A && git -C "$sm" add -f packages/core/dist/kept.js
+  git -C "$sm" commit -q -m init
+  git -C "$sm" worktree add -q -b "src-$1" "$sw" main
+  printf 'new\n' > "$sw/packages/core/src/b.ts"
+  git -C "$sw" add -A && git -C "$sw" commit -q -m work
+  git -C "$sm" merge -q --no-ff -m merge "src-$1" >/dev/null
+  mkdir -p "$sw/packages/core/dist/deep" "$sw/packages/core/node_modules/p" "$sw/my dist/dist"
+  printf 'built\n' > "$sw/packages/core/dist/deep/out.js"
+  printf 'dep\n' > "$sw/packages/core/node_modules/p/i.js"
+  printf 'built\n' > "$sw/my dist/dist/o.js"
+}
+srcfix 1
+out=$(cd "$sm" && "$se" teardown src-1 2>&1); rc=$?
+assert_exit "teardown: ignored files inside a source folder do not break it" 0 "$rc"
+assert_true "teardown: that worktree is gone" "$([ ! -e "$sw" ] && echo 0 || echo 1)"
+assert_contains "teardown: names the folder it cleared, not its parent" "$out" "clearing local state: packages/core/dist/deep"
+
+# When git still refuses the removal (here: locked by a preDelete hook, after
+# the gates), what is left must hold every tracked file.
+srcfix 2 'git worktree lock .'
+out=$(cd "$sm" && "$se" teardown src-2 2>&1); rc=$?
+assert_exit "teardown: a removal git refuses exits 1" 1 "$rc"
+assert_true "teardown: no tracked file was touched" "$([ -d "$sw" ] && [ -z "$(git -C "$sw" status --porcelain)" ] && echo 0 || echo 1)"
+assert_true "teardown: a tracked file in an ignored folder is kept" "$([ -f "$sw/packages/core/dist/kept.js" ] && echo 0 || echo 1)"
+
+# What git is known to refuse is refused first, before anything is cleared:
+# a locked worktree (Claude Code locks the one a live session is in) and one
+# with a submodule.
+srcfix 4
+printf 'main\n' > "$sm/.env"; printf 'mine\n' > "$sw/.env"
+git -C "$sm" worktree lock --reason 'claude session x' "$sw"
+out=$(cd "$sm" && "$se" teardown src-4 2>&1); rc=$?
+assert_exit "teardown: a locked worktree is refused" 1 "$rc"
+assert_contains "teardown: gives the reason for the lock" "$out" "(claude session x)"
+assert_true "teardown: a locked worktree keeps its ignored files" "$([ "$(cat "$sw/.env" 2>/dev/null)" = mine ] && [ -f "$sw/packages/core/node_modules/p/i.js" ] && echo 0 || echo 1)"
+
+srcfix 5
+git -C "$sw" -c protocol.file.allow=always submodule --quiet add "$main" vendor/lib >/dev/null 2>&1
+git -C "$sw" commit -q -m submodule
+git -C "$sm" merge -q --no-ff -m merge2 src-5 >/dev/null
+out=$(cd "$sm" && "$se" teardown src-5 2>&1); rc=$?
+assert_exit "teardown: a worktree with a submodule is refused" 1 "$rc"
+assert_contains "teardown: says it is the submodule" "$out" "contains a checked-out submodule"
+assert_true "teardown: a worktree with a submodule keeps its ignored files" "$([ -f "$sw/packages/core/node_modules/p/i.js" ] && echo 0 || echo 1)"
+
+srcfix 7
+git -C "$sw" update-index --add --cacheinfo "160000,$(git -C "$sw" rev-parse HEAD),vendor/lib"
+mkdir -p "$sw/vendor/lib"
+git -C "$sw" commit -q -m submodule
+git -C "$sm" merge -q --no-ff -m merge2 src-7 >/dev/null
+out=$(cd "$sm" && "$se" teardown src-7 2>&1); rc=$?
+assert_exit "teardown: a submodule never checked out here is no obstacle" 0 "$rc"
+
+# A monorepo's many folders are counted, not all listed.
+srcfix 6
+for i in $(seq 10 40); do mkdir -p "$sw/packages/p$i/node_modules"; printf 'x\n' > "$sw/packages/p$i/node_modules/x"; done
+out=$(cd "$sm" && "$se" teardown src-6 2>&1); rc=$?
+assert_exit "teardown: many leftovers still go" 0 "$rc"
+assert_true "teardown: lists 10 of them" "$([ "$(printf '%s\n' "$out" | grep -c '^clearing local state: ')" = 10 ] && echo 0 || echo 1)"
+assert_contains "teardown: and counts the rest" "$out" "more ignored files or folders"
+
+# An ignored folder that cannot be cleared: stop while git still knows the
+# worktree, instead of leaving a half-removed one.
+srcfix 3
+chmod 555 "$sw/packages/core/dist/deep"
+out=$(cd "$sm" && "$se" teardown src-3 2>&1); rc=$?
+chmod 755 "$sw/packages/core/dist/deep" 2>/dev/null
+if [ "$(id -u)" = "0" ]; then
+  echo "SKIP - teardown: leftovers that cannot be cleared (root ignores file modes)"
+else
+  assert_exit "teardown: leftovers that cannot be cleared exit 1" 1 "$rc"
+  assert_true "teardown: git still knows the worktree" "$(git -C "$sm" worktree list | grep -q 'worktrees/src-3' && [ -e "$sw/.git" ] && echo 0 || echo 1)"
+  assert_contains "teardown: says what to do next" "$out" "could not clear"
+fi
+
 # --- teardown: worktree.json `backup` / `backupDir` -------------------------
 # Declared gitignored paths are copied (and verified) into a stamped folder
 # just before removal, instead of refusing; anything undeclared still refuses.

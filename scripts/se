@@ -1279,6 +1279,22 @@ teardown_one() {
       ;;
   esac
 
+  # git refuses to remove these two, so say it now: finding out after the
+  # ignored files were cleared would cost the worktree its .env for nothing.
+  lock="$(git -C "$target" rev-parse --absolute-git-dir 2>/dev/null)/locked"
+  if [ -f "$lock" ]; then
+    lock_why=$(cat "$lock")
+    printf '%sse teardown: %s is locked%s — refusing%s\n' "$C_RED" "$target" "${lock_why:+ ($lock_why)}" "$C_RESET" >&2
+    echo "a running Claude session locks its worktree: end it first. If nothing uses it: git worktree unlock $target" >&2
+    exit 1
+  fi
+  # A submodule that was never checked out here is no obstacle to git.
+  modules="$(git -C "$target" rev-parse --absolute-git-dir 2>/dev/null)/modules"
+  if [ -d "$modules" ] && [ -n "$(ls -A "$modules")" ]; then
+    printf '%sse teardown: %s contains a checked-out submodule, which git worktree remove does not support — refusing%s\n' "$C_RED" "$target" "$C_RESET" >&2
+    exit 1
+  fi
+
   dirty=$(git -C "$target" status --porcelain 2>/dev/null)
   if [ -n "$dirty" ]; then
     printf '%sse teardown: %s has uncommitted changes — refusing:%s\n' "$C_RED" "$target" "$C_RESET" >&2
@@ -1428,24 +1444,12 @@ teardown_one() {
   # unique .dev.vars or a local *.db with no git history would otherwise be
   # destroyed silently. Rebuildable noise is excluded.
   ignored_hits=()
-  sweep_tops=()
   while IFS= read -r rel; do
     [ -n "$rel" ] || continue
     case "$rel" in ''|..*|/*) continue ;; esac
     if ! is_rebuildable "$rel" && [ ! -e "$main_checkout/$rel" ] && ! is_backed_up "$rel"; then
       ignored_hits+=("$rel")
-      continue
     fi
-    # Rebuildable, or local state the main checkout has too: disposable, but
-    # git refuses to rmdir a non-empty directory, so it has to go first —
-    # named out loud, never silently. Collect top-level entries so one rm
-    # clears a whole node_modules instead of thousands.
-    top=${rel%%/*}
-    already=""
-    for ((k = 0; k < ${#sweep_tops[@]}; k++)); do
-      [ "${sweep_tops[$k]}" = "$top" ] && already=1 && break
-    done
-    [ -n "$already" ] || sweep_tops+=("$top")
   done < <(git -C "$target" ls-files --others --ignored --exclude-standard 2>/dev/null)
   if [ "${#ignored_hits[@]}" -gt 0 ]; then
     printf '%sse teardown: %s has unique gitignored files with no git history — refusing:%s\n' \
@@ -1534,16 +1538,30 @@ teardown_one() {
     done
   fi
 
-  # Clear the disposable ignored leftovers the gates above cleared as safe.
-  # Without this `git worktree remove` dies on "Directory not empty" after
-  # it has already unregistered the worktree, leaving an orphaned directory
-  # and a half-done teardown.
-  for ((i = 0; i < ${#sweep_tops[@]}; i++)); do
-    t=${sweep_tops[$i]}
-    [ -n "$t" ] && [ -e "$target/$t" ] || continue
-    printf '%sclearing local state: %s%s\n' "$C_DIM" "$t" "$C_RESET"
-    rm -rf "$target/${t:?}"
-  done
+  # Clear the disposable ignored leftovers the gates above cleared as safe,
+  # named out loud. Left in place, one that cannot be deleted makes `git
+  # worktree remove` fail after it has already unregistered the worktree, so
+  # that failure has to come here, first. git does the deleting: -X takes
+  # ignored files only, so a tracked file beside them, or inside an ignored
+  # folder, is never touched. -ff includes a repo nested in node_modules.
+  cleared=$(LC_ALL=C git -C "$target" clean -ffdX 2>&1); rc=$?
+  shown=0
+  while IFS= read -r line; do
+    case "$line" in
+      '') continue ;;
+      "Removing "*)
+        shown=$((shown + 1))
+        [ "$shown" -le 10 ] || continue
+        line="clearing local state: ${line#Removing }" ;;
+    esac
+    printf '%s%s%s\n' "$C_DIM" "$line" "$C_RESET"
+  done <<< "$cleared"
+  [ "$shown" -le 10 ] || printf '%s… and %d more ignored files or folders%s\n' "$C_DIM" $((shown - 10)) "$C_RESET"
+  if [ "$rc" -ne 0 ]; then
+    printf '%sse teardown: could not clear every ignored file in %s — the worktree and its branch are kept%s\n' "$C_RED" "$target" "$C_RESET" >&2
+    echo "no tracked file was touched. Fix what is named above (a file in use, or one you may not delete), then re-run." >&2
+    exit 1
+  fi
 
   if ! git -C "$main_checkout" worktree remove "$target"; then
     printf '%sse teardown: git worktree remove failed for %s%s\n' "$C_RED" "$target" "$C_RESET" >&2
