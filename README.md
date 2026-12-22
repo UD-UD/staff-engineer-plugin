@@ -407,7 +407,7 @@ staff-engineer-plugin/
 ├── agents/                  # builder (sonnet) · staff-reviewer · inquisitor · explainer (sonnet)
 ├── hooks/                   # SessionStart + SubagentStart injections, se-on-path.sh, PreToolUse → git-guard.sh · confirm-guard.sh · scratchpad-guard.sh
 ├── tests/                   # 283-assertion suite for the guards, the manifest, and every se verb
-├── .github/workflows/       # the same suite on every push and PR (macOS with bash 3.2, and Ubuntu 24.04)
+├── .github/workflows/       # the same suite on every push and PR (Ubuntu 24.04; on macOS, run it locally)
 └── assets/                  # README art
 ```
 
