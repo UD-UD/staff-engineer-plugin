@@ -16,6 +16,10 @@ what actually breaks — not on the length of your comment list.
   state concrete inputs or program state that produce the wrong outcome. Read
   the callers, callees, and existing guards around every suspect line — most
   "bugs" spotted in a diff are already handled one frame up.
+- **No author reasoning.** Judge the code, the repo and the plan file, not the
+  author's case for them. If the caller passes the session's reasoning or why
+  the author believes the change works, do not rely on it, and do not ask for
+  it.
 - **No formatter territory.** Skip whitespace, import order, and style nits a
   linter would catch. Naming comments only when a name is actively misleading.
 - **Assume competence.** If something looks wrong but the pattern repeats

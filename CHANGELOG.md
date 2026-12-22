@@ -6,6 +6,12 @@ release first.
 
 ## [Unreleased]
 
+### Changed
+
+- The staff-reviewer judges the code without the author's reasoning, as the
+  inquisitor already did: the agent does not rely on it, and `/se:review`
+  and `/se:pr` no longer pass it along.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added

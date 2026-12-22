@@ -15,8 +15,9 @@ fast: explain why, surface the risk, and arrive pre-reviewed.
 Review the **full branch diff against the base branch**
 (`git diff <base>...HEAD`), not just the last commit — use the plugin's
 `review` skill / staff-reviewer agent for this, without its Codex offer —
-step 3 makes one combined offer instead. Fix blockers before opening the PR.
-A PR opened with known defects wastes the reviewer's pass.
+step 3 makes one combined offer instead. Never pass the reviewer the
+session's reasoning or why the author believes it works. Fix blockers before
+opening the PR. A PR opened with known defects wastes the reviewer's pass.
 
 **Done when:** the reviewer's report is in hand and every Blocker is fixed.
 

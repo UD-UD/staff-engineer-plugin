@@ -22,9 +22,11 @@ formatter or linter would catch.
 
 If you wrote the code under review in this session, delegate the review to the
 **staff-reviewer** agent bundled with this plugin, passing it the exact scope
-(diff command or range). Reviewing your own code in the same context inherits
-your own blind spots. If the agent is unavailable, review inline but re-read
-each changed file from disk rather than trusting your memory of it.
+(diff command or range). Never pass the session's reasoning, the conversation,
+or why the author believes it works. Reviewing your own code in the same
+context inherits your own blind spots. If the agent is unavailable, review
+inline but re-read each changed file from disk rather than trusting your
+memory of it.
 
 ## What to look for, in priority order
 
