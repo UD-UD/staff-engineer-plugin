@@ -76,7 +76,7 @@ numbered. Never fix, rewrite the plan, or dismiss a sin on your own.
 - **Reject** — noted with the user's reason under `## Dismissed sins`: in
   the presented plan text (plan mode — nothing is written before approval)
   or in the plan file (change mode; with no plan file, tell the user it is
-  not saved). Only if it also passes the three `docs/decisions.md` gates
+  not saved). Only if it also passes the three decision-log gates
   (as the `plan` skill applies them) does it go there too, as
   `**Dismissed sin — <sin>.** <why>` — never as `Rejected —`, which marks an
   idea not adopted and would make a later fix for this sin read as

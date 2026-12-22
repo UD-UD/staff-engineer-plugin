@@ -50,7 +50,7 @@ function markdownUnder(dir) {
 const ruleFiles = () => markdownUnder(RULES_DIR);
 
 // The docs that describe the project as it is now. docs/plan/ and
-// docs/decisions.md are history: they may name paths that no longer exist.
+// docs/decisions/ (or decisions.md) are history: they may name paths that no longer exist.
 function livingDocs() {
   return [
     ...[ROOT_INSTRUCTIONS, path.join(REPO_ROOT, "README.md")].filter((f) =>

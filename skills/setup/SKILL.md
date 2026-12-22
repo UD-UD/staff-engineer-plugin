@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Scaffold the se layout (scratchpad/, docs/architecture/, docs/decisions.md, docs/plan/, thin CLAUDE.md) in a new project, or adopt se in an existing repo with a cleanup pass - worktree triage, CLAUDE.md migration, plan backfill, main baseline. Run once per repo.
+description: Scaffold the se layout (scratchpad/, docs/architecture/, docs/decisions/, docs/plan/, thin CLAUDE.md) in a new project, or adopt se in an existing repo with a cleanup pass - worktree triage, CLAUDE.md migration, plan backfill, main baseline. Run once per repo.
 disable-model-invocation: true
 ---
 
@@ -16,7 +16,7 @@ Every project is self-contained in its directory:
 ├── docs/
 │   ├── architecture/      # complete overview: data flow, control flow, mappings
 │   │   └── glossary.md    # project vocabulary: term, meaning, avoid-list (created lazily)
-│   ├── decisions.md       # reverse-chronological decision log
+│   ├── decisions/         # decision log, one file per decision
 │   └── plan/              # implementation plans, exactly one per worktree
 └── <source, tests, config...>
 ```
@@ -74,9 +74,10 @@ Every project is self-contained in its directory:
   **Board**: the `se status` table of worktrees, sessions, and anomalies.
   _Avoid_: dashboard, report
   ```
-- **`docs/decisions.md`** — every significant planning or implementation
-  decision, newest first (template below). Append when a decision is made,
-  not at the end of the project.
+- **`docs/decisions/`** — choices between real alternatives, one file each
+  (template below), written when the decision is made. `se decisions <words>`
+  finds them. Bug fixes, test results and build notes do not go here: one
+  project that logged every fix reached 416 entries and 1.2 MB.
 - **`docs/plan/`** — implementation plans only, one file per worktree, named
   after the branch (`docs/plan/feature-sync.md`). Nothing else lives here.
   Each PR's last commit files its finished plan into `docs/plan/archive/`
@@ -103,13 +104,19 @@ without asking.
    and `git check-ignore -q .claude/worktrees` both succeed, and
    `git check-ignore -q .claude/rules/x.md` and
    `git check-ignore -q .claude/settings.json` both fail.
-2. Start `docs/decisions.md` with the entry format:
+2. Start `docs/decisions/README.md` with the entry format:
 
    ```markdown
-   # Decision Log
-   Newest first. Append an entry only when the decision is hard to reverse,
-   surprising to a future reader without the context, and the result of a
-   real trade-off; anything else stays in the plan file.
+   # Decision log
+   One file per decision: `<date>-<first words of the title>.md`, 40 lines at
+   most. Find them with `se decisions <words>`. Write one only when the
+   decision is hard to reverse, surprising to a future reader without the
+   context, and the result of a real trade-off. Test results and build notes
+   stay in the plan file; a bug fix stays in its commit and regression test.
+   A decision that is overturned gets `**Replaced by:** <new file>` under its
+   title and is kept.
+
+   Each file:
 
    ## YYYY-MM-DD — <decision title>
    **Decision:** what was decided.
@@ -117,7 +124,7 @@ without asking.
    **Rejected:** alternatives considered and why they lost.
    ```
 
-   Done when: `docs/decisions.md` exists with the header and entry format
+   Done when: `docs/decisions/README.md` exists with the rules and entry format
    above, ready for its first entry.
 
 3. Write the `CLAUDE.md` thin shim (or trim an existing fat one — with the
@@ -131,7 +138,7 @@ without asking.
    ## Where things live
    - Architecture & complete overview: `docs/architecture/`
    - Project vocabulary (when present): `docs/architecture/glossary.md`
-   - Decision log (newest first): `docs/decisions.md`
+   - Decision log, one file each: `docs/decisions/` (`se decisions <words>`)
    - Implementation plans (one per worktree): `docs/plan/`
    - Agent sandbox (gitignored): `scratchpad/`
    - Dev environment & worktree isolation: `docs/architecture/dev-environment.md`
@@ -154,7 +161,8 @@ without asking.
 
    Also:
    - New features start in a worktree off main; never commit to main.
-   - Record decisions in `docs/decisions.md` as they are made.
+   - Record a choice between real alternatives in `docs/decisions/` when it is
+     made; not bug fixes, test results or build notes.
    - Present plans, reviews, and explanations in plain English (the
      `explainer` agent publishes them as artifact pages).
    - Keep this file a thin shim under 200 lines — details belong in
@@ -205,6 +213,12 @@ has seen the list and approved it. The order matters.
   index) and what is over a limit; then CLAUDE.md content, what `docs/` already holds,
   `.gitignore`, and how dev/test actually runs (package.json scripts,
   Makefile, compose files).
+- When the repo has a `docs/decisions.md`: its size and entry count, and every
+  line in CLAUDE.md, `.claude/rules/` and `docs/` that orders an entry for
+  each bug fix or routine change. Those lines are what makes a log unusable.
+  Propose a rewording for each, and offer
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/se" decisions split`, best run when no open
+  branch still adds to the file.
 - Present the findings in three groups: worktrees to triage, layout gaps,
   CLAUDE.md state. Then call the Skill tool with "grill" to work through the
   decisions the audit raises (which worktrees to keep, where fat CLAUDE.md
@@ -236,14 +250,14 @@ verdicts, and torn-down worktrees are gone from `git worktree list`.
 ### 3. Scaffold the layout
 
 Same pieces as a new project (`scratchpad/` + gitignore entry,
-`docs/architecture/`, `docs/decisions.md`, `docs/plan/`). If `docs/`
+`docs/architecture/`, `docs/decisions/`, `docs/plan/`). If `docs/`
 already has content, fold — don't duplicate: leave existing docs where they
 are and index them from `docs/architecture/README.md`. Seed
-`docs/decisions.md` with its first entry: adopting the se workflow, plus
+the decision log with its first entry: adopting the se workflow, plus
 every triage verdict from step 2.
 
 Done when: the standard layout exists (folded with any pre-existing docs,
-not duplicated) and `docs/decisions.md` has its first entry.
+not duplicated) and the decision log has its first entry.
 
 ### 4. Slim the CLAUDE.md
 

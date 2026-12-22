@@ -6,6 +6,26 @@ release first.
 
 ## [Unreleased]
 
+### Added
+
+- `se decisions <words>` finds past decisions: every word must appear, title
+  matches come first, and the matching rejected idea is shown. It reads
+  `docs/decisions/` and a single `docs/decisions.md` alike.
+- `se decisions check`, run by `/se:pr`: exits 1 when a branch adds an entry
+  over 40 lines, a misnamed file, a `Replaced by:` that points nowhere, or an
+  entry in the old file once the folder exists. Old entries are not judged.
+- `se decisions split` moves an existing `docs/decisions.md` into one file per
+  decision. Each is read back and compared first; on any mismatch nothing
+  changes.
+
+### Changed
+
+- The decision log is a folder, `docs/decisions/`, with one file per decision.
+  Projects with a single `docs/decisions.md` keep working as they are.
+- `/se:plan` and `/se:setup` say what does not belong in the log: bug fixes,
+  test results and build notes. Adopting a repo also looks for project rules
+  that order an entry for every fix.
+
 ## [0.5.1] - 2026-12-23
 
 ### Changed

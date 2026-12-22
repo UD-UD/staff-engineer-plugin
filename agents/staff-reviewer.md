@@ -47,7 +47,8 @@ what actually breaks — not on the length of your comment list.
    scripts, CLI verbs and flags, make targets), settings, environment
    variables — and grep the living docs for each: README, `CLAUDE.md`,
    `.claude/rules/`, `docs/architecture/`. Never `docs/plan/` or
-   `docs/decisions.md`: they record history. Report each leftover at its
+   the decision log (`docs/decisions/`, `docs/decisions.md`): they record
+   history. Report each leftover at its
    `doc:line`. For a doc the diff edits, check every command it names
    exists. When the diff touches `CLAUDE.md`, `CLAUDE.local.md` or
    `.claude/rules/`, run `se context` (on PATH in sessions with the plugin)

@@ -122,7 +122,7 @@ explicit go-ahead.
 **Self-contained projects. Main is untouched.**
 
 - Standard layout (`setup` builds it): `scratchpad/` for intermediate files,
-  never the harness temp dir; `docs/architecture/`; `docs/decisions.md`;
+  never the harness temp dir; `docs/architecture/`; `docs/decisions/`;
   `docs/plan/`, one plan per worktree.
 - Root `CLAUDE.md` is a thin shim that routes into `docs/` — keep it updated,
   never let it grow into a manual. Area knowledge goes in

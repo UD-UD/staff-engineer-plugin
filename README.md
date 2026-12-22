@@ -154,8 +154,8 @@ gitGraph
 
 1. **`/se:setup`** *(once per project)* — scaffolds the self-contained layout:
    `scratchpad/` (gitignored agent sandbox), `docs/architecture/` (complete
-   project overview + `worktree.json` setup config), `docs/decisions.md`
-   (reverse-chronological decision log), `docs/plan/` (one plan per
+   project overview + `worktree.json` setup config), `docs/decisions/`
+   (the decision log, one file per decision), `docs/plan/` (one plan per
    worktree), a thin `CLAUDE.md` shim that routes agents into all of it,
    `.claude/rules/<area>.md` notes that load only when their area is
    touched, and a context-budget test in the project's own suite so CI
@@ -171,7 +171,7 @@ gitGraph
 3. **`/se:plan`** — assumptions stated out loud, 2–3 approaches weighed,
    non-goals listed, nothing speculative. Approved plans land in
    `docs/plan/<branch>.md` ending in a **wave-grouped TODO checklist** that
-   gates implementation; decisions append to `docs/decisions.md`. The
+   gates implementation; decisions go to `docs/decisions/`. The
    explainer agent publishes the plain-English version as an artifact page.
 4. **Build in waves** — each step of the current wave dispatches to its own
    **Sonnet builder** agent in parallel (disjoint file scopes, test-first,
@@ -235,6 +235,19 @@ it (`… → deliverable: handoff/pictures.zip`), and the verb reports each one
 or a link). It exits 1 when one is not `ok`, and `/se:pr` runs it before a
 pull request. A folder is `ok` only when every file in it is committed,
 files git ignores included, so name the file itself where you can.
+
+A fifth, `se decisions`, keeps the decision log usable as it grows. Each
+decision is its own file in `docs/decisions/`, so branches do not fight over
+one document and an agent opens only what it needs:
+
+- `se decisions <words>` lists the entries holding every word, title matches
+  first, with the matching rejected idea. It also reads a single
+  `docs/decisions.md`.
+- `se decisions check` exits 1 when this branch adds an entry over 40 lines
+  or one that is misnamed or misplaced. `/se:pr` runs it.
+- `se decisions split` moves an existing `docs/decisions.md` into the folder.
+  Every entry is read back and compared before the old file becomes a
+  pointer. An entry replaced by a later one is marked, never deleted.
 
 ### The guardrails in action
 
@@ -334,7 +347,7 @@ update only when the version changes.
 | `/se:status` | Runs `se` and helps act on its anomalies |
 | `/se:handoff` | Leaving your desk: writes the plan's Handoff note, commits open work you have seen, runs `se handoff` to push and print the cloud route; in the cloud, hands back the same way |
 | `/se:retro` | User-invoked look-back at the session/branch; classifies each finding as mechanical (a guard rule, `se` verb, or test) or judgement (a principle or skill edit) |
-| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name> [<name> …]` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal of one or several worktrees — no pull needed first, with a checked backup of the files `worktree.json` lists under `backup`); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed and plan drafts waiting to be built; `se deliverables` checks that the files a plan promises are committed; `se handoff` / `se pickup` push a branch to a cloud session and fast-forward its work back, refusing anything unsafe; `se codex` reports whether the Codex CLI is installed and logged in — all zero LLM tokens |
+| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name> [<name> …]` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal of one or several worktrees — no pull needed first, with a checked backup of the files `worktree.json` lists under `backup`); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed and plan drafts waiting to be built; `se deliverables` checks that the files a plan promises are committed; `se decisions` finds past decisions, checks new ones and splits an old single-file log; `se handoff` / `se pickup` push a branch to a cloud session and fast-forward its work back, refusing anything unsafe; `se codex` reports whether the Codex CLI is installed and logged in — all zero LLM tokens |
 
 **Optional Codex second opinion.** When the Codex CLI is installed and
 logged in (`se codex` says `ready`), `/se:plan`, `/se:pr`, `/se:review` and
@@ -354,7 +367,7 @@ never re-enables it. The Claude reviewers run either way.
 
 ## You know it is working when
 
-- **`/se:setup`** — `docs/decisions.md`, `docs/plan/`, and a thin `CLAUDE.md`
+- **`/se:setup`** — `docs/decisions/`, `docs/plan/`, and a thin `CLAUDE.md`
   shim exist in the repo root.
 - **`/se:worktree`** — `.claude/worktrees/<name>` exists and
   `docs/architecture/worktree.json` has a fresh baseline entry.
@@ -390,7 +403,7 @@ your-project/
 │   ├── architecture/      # complete overview: data flow, control flow,
 │   │                      # dev-environment.md, worktree.json (copy/symlink/postCreate/preDelete/baseline/backup)
 │   │   └── glossary.md    # project vocabulary: term, meaning, Avoid: synonyms (created lazily)
-│   ├── decisions.md       # decision log, newest first
+│   ├── decisions/         # decision log, one file per decision
 │   └── plan/              # one implementation plan per worktree
 └── src/ …
 ```
@@ -402,7 +415,7 @@ staff-engineer-plugin/
 ├── .claude-plugin/          # plugin.json + marketplace.json
 ├── PRINCIPLES.md            # always-on principles (SessionStart hook cats this)
 ├── PRINCIPLES-SUBAGENT.md   # digest injected into every delegated agent
-├── scripts/se               # workflow CLI: status · env · baseline · teardown · debt · context · plans · deliverables · handoff · pickup · codex
+├── scripts/se               # workflow CLI: status · env · baseline · teardown · debt · context · plans · deliverables · decisions · handoff · pickup · codex
 ├── skills/                  # setup · worktree · grill · plan · check-sins · review · test · debug · commit · pr · status · handoff · retro
 ├── agents/                  # builder (sonnet) · staff-reviewer · inquisitor · explainer (sonnet)
 ├── hooks/                   # SessionStart + SubagentStart injections, se-on-path.sh, PreToolUse → git-guard.sh · confirm-guard.sh · scratchpad-guard.sh

@@ -42,9 +42,10 @@ Never design against an imagined codebase.
   new code must follow.
 - Read `docs/architecture/glossary.md` if it exists, and use its terms (and
   avoid the synonyms it says to avoid) throughout the plan.
-- Before proposing an approach, grep `docs/decisions.md` for "Rejected"
-  entries that name the same idea. If one exists, say so in the plan and
-  either honour it or argue explicitly why it should be reopened.
+- Before proposing an approach, look for past decisions on the same idea:
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/se" decisions <words>`, once per key word,
+  and open only the entries it names. If one rejected the idea, say so in the
+  plan and either honour it or argue explicitly why it should be reopened.
 
 ### 3. Weigh approaches
 
@@ -199,12 +200,20 @@ Once approved, in projects using the standard layout:
   the user's go-ahead before launching the next wave**. Steps whose file
   scopes overlap never run in the same wave; a step too entangled to
   delegate is done by the orchestrator itself.
-- Append the key decisions (chosen approach, rejected alternatives, why) to
-  `docs/decisions.md`, newest first. Decisions get recorded when they're
-  made, not at project end. Write an entry only when it passes three gates:
-  the decision is hard to reverse, it would surprise a future reader without
-  the context, and it is the result of a real trade-off. A decision that
-  fails any gate stays in the plan file rather than going to
-  `docs/decisions.md`.
+- Record the key decisions (chosen approach, rejected alternatives, why),
+  one file each: `docs/decisions/<date>-<first words of the title>.md`,
+  first line `## YYYY-MM-DD — <title>`, 40 lines at most. In a project that
+  still has only `docs/decisions.md`, add the entry at its top. Decisions get
+  recorded when they're made, not at project end. Write an entry only when it
+  passes three gates: the decision is hard to reverse, it would surprise a
+  future reader without the context, and it is the result of a real
+  trade-off. What fails a gate has another home:
+  - test results, measurements, build notes → the plan file;
+  - a bug fix → its commit message and regression test;
+  - how the system works now → `docs/architecture/`.
+- When a decision overturns an older one, add `**Replaced by:** <new file>`
+  right under the old one's title, or in a single `docs/decisions.md`
+  `**Replaced by:** YYYY-MM-DD — <title of the new entry>`. Never delete or
+  rewrite the old entry.
 - Consult `docs/architecture/` during step 2 (explore) before re-deriving
   the project picture from source.

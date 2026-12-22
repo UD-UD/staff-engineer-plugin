@@ -46,10 +46,11 @@ re-read each changed file from disk rather than trusting your memory of it.
    (`git diff --name-status -M` over the same scope), commands (package
    scripts, CLI verbs and flags, make targets), settings and environment
    variables. Grep the living docs — README, `CLAUDE.md`, `.claude/rules/`,
-   `docs/architecture/`; never `docs/plan/` or `docs/decisions.md`, which
-   record history — for each, and report every leftover as `doc:line`. For a
-   doc the diff itself edits, check every command it names exists. When the
-   diff touches `CLAUDE.md`, `CLAUDE.local.md` or `.claude/rules/`, run
+   `docs/architecture/`; never `docs/plan/` or the decision log
+   (`docs/decisions/`, `docs/decisions.md`), which record history — for each,
+   and report every leftover as `doc:line`. For a doc the diff itself edits,
+   check every command it names exists. When the diff touches `CLAUDE.md`,
+   `CLAUDE.local.md` or `.claude/rules/`, run
    `"${CLAUDE_PLUGIN_ROOT}/scripts/se" context` and report what it flags.
 7. **SOLID violations** — a class/module taking on a second responsibility,
    substitution-breaking subtypes, high-level code newly depending on
