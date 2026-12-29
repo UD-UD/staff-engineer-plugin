@@ -1,0 +1,1161 @@
+#!/usr/bin/env python3
+"""facts: behaviours and pitfalls kept in one git-ignored folder, one file per item."""
+# the hook runs on every tool call: modules only some paths need are imported there
+import functools
+import json
+import os
+import re
+import sys
+
+KINDS = ("pitfall", "behaviour")
+STATUSES = ("candidate", "confirmed", "closed")
+KEYS = ("id", "kind", "status", "about", "guards", "evidence", "since", "until",
+        "replaced_by", "closed_why", "closed_by", "closed_from")
+LIST_KEYS = ("about", "guards", "evidence", "history")
+ID_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+
+USAGE = """usage: facts <verb> ...
+  facts about <path-or-word>... [--all] [--json]
+  facts list [--status candidate|confirmed|closed] [--json]
+  facts add --kind pitfall|behaviour --id <id> --about a [--about b] --evidence e [--evidence f]
+            [--guards g] "<claim>"      (each flag is one entry, kept as typed)
+  facts confirm <id>
+  facts close <id> --why "<reason>" [--replaced-by <id>] [--by owner|peer]
+  facts reopen <id> --why "<reason>"
+  facts guard <id> --guards g [--guards h] --why "<reason>" [--by owner|peer]
+  facts check [--base <ref>] [--json]
+  facts hook                         (reads a PreToolUse JSON on stdin)
+Exit 0 ok, 1 a check failed, 2 usage or a broken store."""
+
+
+class Stop(Exception):
+    """A usage or store problem: one line on stderr, exit 2."""
+
+
+class Broken(Exception):
+    pass
+
+
+def warn(message):
+    print("facts: " + message, file=sys.stderr)
+
+
+# ---- where things are
+
+def git(root, *args):
+    import subprocess
+    try:
+        done = subprocess.run(["git", "-C", root] + list(args), stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def git_line(root, *args):
+    out = git(root, *args)
+    return None if out is None else os.fsdecode(out).rstrip("\n")
+
+
+def git_paths(root, *args):
+    return [os.fsdecode(p) for p in (git(root, *args) or b"").split(b"\0") if p]
+
+
+def main_checkout(cwd, top, git_dir, common):
+    """The main checkout's working folder, which for a submodule is its own."""
+    if os.path.realpath(git_dir) == os.path.realpath(common):
+        return top
+    out = git(cwd, "--git-dir", common, "config", "--get-regexp", r"^core\.(bare|worktree)$")
+    settings = dict(line.partition(" ")[::2] for line in os.fsdecode(out or b"").splitlines())
+    if settings.get("core.bare", "").lower() == "true":
+        raise Stop("this is a worktree of a bare repository, which has no main checkout for the store")
+    if "core.worktree" in settings:  # a linked worktree of a submodule
+        return os.path.normpath(os.path.join(common, settings["core.worktree"]))
+    return os.path.dirname(common)
+
+
+class Place:
+    def __init__(self, cwd="."):
+        out = git_line(cwd, "rev-parse", "--path-format=absolute",
+                       "--show-toplevel", "--git-dir", "--git-common-dir")
+        found = out.split("\n") if out else []
+        override = os.environ.get("FACTS_DIR")
+        self.in_git = len(found) == 3
+        if not self.in_git and not override:
+            raise Stop("not inside a git repository, and FACTS_DIR is not set")
+        self.root = os.path.realpath(found[0] if self.in_git else cwd)
+        self.repo = found[2] if self.in_git else None  # the same for all its checkouts
+        # main and common are set only for a store under a main checkout, whose exclude
+        # file we may write
+        self.main = self.common = None
+        if not override:
+            self.main = main_checkout(cwd, *found)
+            self.common = found[2]
+        self.store = override or os.path.join(self.main, ".se", "knowledge")
+
+
+def today():
+    import datetime
+    value = os.environ.get("FACTS_TODAY")
+    if not value:
+        return datetime.date.today().isoformat()
+    try:
+        datetime.datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise Stop("FACTS_TODAY is not a YYYY-MM-DD date: %r" % value)
+    return value
+
+
+# ---- the item file
+
+class Item:
+    def __init__(self, path, header, body):
+        self.path = path
+        self.header = header  # raw header lines, line endings kept
+        self.body = body      # everything after the closing line
+        self.fields = {}
+        for line in header:
+            key, colon, value = line.rstrip("\r\n").partition(":")
+            if not colon:
+                raise Broken("a header line has no colon")
+            self.fields[key.strip()] = value.strip()
+
+    def get(self, key):
+        return self.fields.get(key, "")
+
+    def entries(self, key):
+        return json.loads(self.fields[key]) if key in self.fields else []
+
+    def set_entries(self, key, entries):
+        self.set(key, json.dumps(entries, ensure_ascii=False))
+
+    @property
+    def claim(self):
+        return self.body[:-1] if self.body.endswith("\n") else self.body
+
+    def set(self, key, value):
+        self.fields[key] = value
+        line = "%s: %s" % (key, value) if value else key + ":"
+        for n, old in enumerate(self.header):
+            if old.partition(":")[0].strip() == key:
+                ending = old[len(old.rstrip("\r\n")):]
+                self.header[n] = line + ending
+                return
+        self.header.append(line + "\n")
+
+    def text(self):
+        return "---\n" + "".join(self.header) + "---\n" + self.body
+
+    def as_dict(self):
+        out = {k: (self.entries(k) if k in LIST_KEYS else self.get(k)) for k in KEYS}
+        out["history"] = self.entries("history")
+        out["claim"] = self.claim
+        return out
+
+
+def read_item(path):
+    try:
+        with open(path, "rb") as handle:
+            text = handle.read().decode("utf-8")
+    except UnicodeDecodeError:
+        raise Broken("it is not UTF-8 text")
+    except OSError as error:
+        raise Broken("it cannot be read: %s" % error.strerror)
+    lines = re.findall(r"[^\n]*\n|[^\n]+$", text)
+    if not lines or lines[0].rstrip("\r\n") != "---":
+        raise Broken("it does not start with ---")
+    for end in range(1, len(lines)):
+        if lines[end].rstrip("\r\n") == "---":
+            break
+    else:
+        raise Broken("the header has no closing --- line")
+    item = Item(path, lines[1:end], "".join(lines[end + 1:]))
+    for key in ("id", "kind", "status"):
+        if not item.get(key):
+            raise Broken("the header has no " + key)
+    name = os.path.basename(path)[:-len(".md")]
+    if item.get("id") != name or not ID_RE.fullmatch(name):
+        raise Broken("the id does not match the file name")
+    if item.get("kind") not in KINDS:
+        raise Broken("unknown kind %r" % item.get("kind"))
+    if item.get("status") not in STATUSES:
+        raise Broken("unknown status %r" % item.get("status"))
+    for key in LIST_KEYS:
+        if key not in item.fields:
+            continue
+        try:
+            entries = item.entries(key)
+            if not isinstance(entries, list):
+                raise ValueError
+            for entry in entries:
+                entry.encode("utf-8")
+        except (ValueError, AttributeError, RecursionError):
+            raise Broken(key + " is not a JSON array of strings")
+    return item
+
+
+def store_names(store):
+    try:
+        return sorted(os.listdir(store))
+    except FileNotFoundError:
+        return []
+
+
+def load(store):
+    """All readable items, sorted by id, and one message per broken file."""
+    items, broken = [], []
+    for name in store_names(store):
+        if name.startswith(".") or not name.endswith(".md"):
+            continue
+        path = os.path.join(store, name)
+        try:
+            items.append(read_item(path))
+        except Broken as why:
+            broken.append("broken store file %s: %s" % (path, why))
+    return sorted(items, key=lambda i: i.get("id")), broken
+
+
+def write_item(path, text, new):
+    """Atomic. A new item never takes the place of an existing file."""
+    import tempfile
+    handle, temp = tempfile.mkstemp(prefix=".tmp-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(text.encode("utf-8"))
+        if new:
+            mask = os.umask(0)
+            os.umask(mask)
+            os.chmod(temp, 0o666 & ~mask)
+            if os.path.lexists(path):
+                raise Stop("%s already exists" % path)
+        else:
+            os.chmod(temp, os.stat(path).st_mode & 0o777)
+        os.replace(temp, path)
+    finally:
+        if os.path.lexists(temp):
+            os.unlink(temp)
+
+
+def check_id(value):
+    if not ID_RE.fullmatch(value):
+        raise Stop("bad id %r: use a-z, 0-9 and dashes, not starting with a dash" % value)
+    return value
+
+
+def find(place, ident):
+    check_id(ident)
+    if ident + ".md" not in store_names(place.store):
+        raise Stop("no item with id " + ident)
+    path = os.path.join(place.store, ident + ".md")
+    try:
+        return read_item(path)
+    except Broken as why:
+        raise Stop("broken store file %s: %s" % (path, why))
+
+
+def make_store(place):
+    """Create the store folder and keep it out of git without a commit."""
+    if os.path.isdir(place.store):
+        return
+    os.makedirs(place.store, exist_ok=True)
+    if not place.common:
+        return
+    import subprocess
+    try:
+        done = subprocess.run(["git", "-C", place.main, "check-ignore", "-q", ".se"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if done.returncode != 1:
+            return
+        exclude = os.path.join(place.common, "info", "exclude")
+        os.makedirs(os.path.dirname(exclude), exist_ok=True)
+        with open(exclude, "a+b") as handle:
+            handle.seek(0)
+            old = handle.read()
+            if b".se/" not in old.splitlines():
+                gap = b"\n" if old and not old.endswith(b"\n") else b""
+                handle.write(gap + b".se/\n")
+    except OSError as error:
+        warn(".se/ is not excluded from git: %s" % error.strerror)
+
+
+# ---- paths
+
+def relative(root, arg):
+    """An argument as a repo-relative path. The last part is not followed if it is a link."""
+    full = os.path.normpath(os.path.join(os.getcwd(), arg))
+    full = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
+    return os.path.relpath(full, root)
+
+
+def from_checkout(place, full):
+    """An absolute path, from the top of the checkout of this repository that holds it."""
+    if not place.in_git:
+        rel = relative(place.root, full)
+        return None if rel.split(os.sep)[0] == ".." else rel
+    probe = os.path.join(full, "") if os.path.isdir(full) else full
+    while True:
+        here = checkout_of(probe)
+        if here is None:
+            return None
+        if os.path.realpath(here.repo) == os.path.realpath(place.repo):
+            return relative(here.root, full)
+        probe = here.root  # another repository inside ours, such as a submodule
+
+
+def strip_dot(place, entry):
+    """A given about or guard path, as repo-relative text."""
+    while entry.startswith("./"):
+        entry = entry[2:]
+    if not os.path.isabs(entry):
+        return entry
+    rel = from_checkout(place, entry)
+    # a .. here means the path was spelled unlike the folders on disk, such as in another case
+    if rel is None or rel.split(os.sep)[0] == "..":
+        raise Stop("%r is not in a checkout of this repository" % entry)
+    return rel
+
+
+@functools.lru_cache(maxsize=None)
+def glob_re(glob):
+    out = ""
+    for part in re.split(r"(\*\*/|\*\*|\*)", glob):
+        out += {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*"}.get(part, re.escape(part))
+    return re.compile(out, re.DOTALL)
+
+
+def matches(item, path):
+    return any(glob_re(glob).fullmatch(path) for glob in item.entries("about"))
+
+
+class Tree:
+    """The files of the checkout the command runs in."""
+
+    def __init__(self, place):
+        self.place = place
+        self._files = None
+
+    def files(self):
+        if self._files is None:
+            root = self.place.root
+            if self.place.in_git:
+                found = git_paths(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+                self._files = [f for f in found if os.path.lexists(os.path.join(root, f))]
+            else:
+                self._files = [os.path.relpath(os.path.join(d, f), root)
+                               for d, _, names in os.walk(root) for f in names]
+        return self._files
+
+    def has_match(self, item):
+        for glob in item.entries("about"):
+            if "*" not in glob:
+                full = os.path.join(self.place.root, glob)
+                if os.path.lexists(full) and not os.path.isdir(full):
+                    return True
+            elif any(map(glob_re(glob).fullmatch, self.files())):
+                return True
+        return False
+
+
+# ---- verbs
+
+def check_entries(values, name):
+    """Each flag value is one entry, kept as typed."""
+    for value in values:
+        if not value.strip():
+            raise Stop("an empty %s entry is not allowed" % name)
+        one_line(value, name)
+    return values
+
+
+def guard_entries(place, values):
+    out = []
+    for entry in check_entries(values, "guard"):
+        path, sep, text = entry.partition("::")
+        if not path or (sep and not text):
+            raise Stop("guard %r is not path or path::text" % entry)
+        out.append(strip_dot(place, path) + sep + text)
+    return out
+
+
+def about_entries(place, values):
+    out = []
+    for raw in check_entries(values, "about"):
+        entry = strip_dot(place, raw)
+        # an absolute raw stays as it is in the second join
+        if raw.endswith("/") or any(os.path.isdir(os.path.join(place.root, p)) for p in (entry, raw)):
+            folder = entry.rstrip("/")
+            raise Stop("about entry %r names a folder; write %s for the files in it"
+                       % (raw, "**" if folder in ("", ".") else folder + "/**"))
+        out.append(entry)
+    return out
+
+
+def guard_in_a_checkout(place, guard):
+    """Here, or in another checkout of the repository: a new test may sit in a worktree."""
+    if not guard_problem(place.root, guard):
+        return True
+    listed = git(place.root, "worktree", "list", "--porcelain") if place.in_git else None
+    return any(line.startswith("worktree ") and not guard_problem(line[len("worktree "):], guard)
+               for line in os.fsdecode(listed or b"").splitlines())
+
+
+def require_guards(place, ident, guards):
+    for guard in guards:
+        if not guard_in_a_checkout(place, guard):
+            raise Stop("guard %r of %s is not there" % (guard, ident))
+
+
+def one_line(value, name):
+    if len((value + ".").splitlines()) > 1:
+        raise Stop(name + " may not hold a line break")
+    utf8(value, name)
+
+
+def utf8(value, name):
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Stop(name + " is not valid UTF-8")
+
+
+def cmd_add(place, args):
+    ident = check_id(args.id)
+    if not args.claim.strip():
+        raise Stop("the claim of %s is empty" % ident)
+    utf8(args.claim, "the claim")
+    about = about_entries(place, args.about)
+    evidence = check_entries(args.evidence, "evidence")
+    guards = guard_entries(place, args.guards or [])
+    make_store(place)
+    if any(name.lower() == ident + ".md" for name in store_names(place.store)):
+        raise Stop("an item with id %s already exists" % ident)
+    item = Item(os.path.join(place.store, ident + ".md"), [], args.claim + "\n")
+    values = {"id": ident, "kind": args.kind, "status": "candidate", "since": today()}
+    lists = {"about": about, "guards": guards, "evidence": evidence}
+    for key in KEYS:
+        if key in lists:
+            item.set_entries(key, lists[key])
+        else:
+            item.set(key, values.get(key, ""))
+    write_item(item.path, item.text(), new=True)
+    print("added %s as a candidate" % ident)
+
+
+def cmd_confirm(place, args):
+    item = find(place, args.id)
+    if item.get("status") == "closed":
+        raise Stop("%s is closed and cannot be confirmed" % args.id)
+    if item.get("kind") == "behaviour":
+        require_guards(place, args.id, item.entries("guards"))
+    item.set("status", "confirmed")
+    if not item.get("since"):
+        item.set("since", today())
+    write_item(item.path, item.text(), new=False)
+    print("confirmed " + args.id)
+
+
+def cmd_close(place, args):
+    item = find(place, args.id)
+    if item.get("status") == "closed":
+        raise Stop("%s is already closed" % args.id)
+    why = reason(args)
+    item.set("closed_from", item.get("status"))
+    item.set("status", "closed")
+    item.set("until", today())
+    item.set("closed_why", why)
+    item.set("closed_by", args.by)
+    if args.replaced_by is not None:
+        item.set("replaced_by", check_id(args.replaced_by))
+    write_item(item.path, item.text(), new=False)
+    print("closed " + args.id)
+
+
+def reason(args):
+    if not args.why.strip():
+        raise Stop("%s %s needs a reason in --why" % (args.verb, args.id))
+    one_line(args.why, "--why")
+    return args.why.strip()
+
+
+def add_history(item, entry):
+    item.set_entries("history", item.entries("history") + [entry])
+
+
+def cmd_reopen(place, args):
+    item = find(place, args.id)
+    if item.get("status") != "closed":
+        raise Stop("%s is not closed" % args.id)
+    why = reason(args)
+    replaced = item.get("replaced_by")
+    add_history(item, "closed %s by %s: %s%s; reopened %s: %s" % (
+        item.get("until"), item.get("closed_by"), item.get("closed_why"),
+        " (replaced by %s)" % replaced if replaced else "", today(), why))
+    item.set("status", "candidate" if item.get("closed_from") == "candidate" else "confirmed")
+    for key in ("until", "replaced_by", "closed_why", "closed_by", "closed_from"):
+        item.set(key, "")
+    write_item(item.path, item.text(), new=False)
+    print("reopened " + args.id)
+
+
+def cmd_guard(place, args):
+    item = find(place, args.id)
+    if item.get("kind") != "behaviour" or item.get("status") != "confirmed":
+        raise Stop("%s is not a confirmed behaviour" % args.id)
+    why = reason(args)
+    guards = guard_entries(place, args.guards)
+    require_guards(place, args.id, guards)
+    add_history(item, "guards changed %s by %s, were %s: %s" % (
+        today(), args.by, json.dumps(item.entries("guards"), ensure_ascii=False), why))
+    item.set_entries("guards", guards)
+    write_item(item.path, item.text(), new=False)
+    print("changed the guards of " + args.id)
+
+
+def readable(place):
+    items, broken = load(place.store)
+    for message in broken:
+        warn(message)
+    return items
+
+
+def emit(data):
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def nothing(place, otherwise):
+    if not os.path.isdir(place.store):
+        return "Nothing is recorded yet (there is no %s folder)." % place.store
+    return otherwise
+
+
+def cmd_list(place, args):
+    items = [i for i in readable(place) if args.status in (None, i.get("status"))]
+    if args.json:
+        emit({"items": [i.as_dict() for i in items]})
+    elif not items:
+        print(nothing(place, "Nothing is recorded that matches."))
+    else:
+        for item in items:
+            print("[%s] %s (%s): %s" % (item.get("kind"), item.get("id"), item.get("status"),
+                                       " ".join(item.claim.split())))
+
+
+def cmd_about(place, args):
+    paths, folders, words = [], [], []
+    for arg in args.terms:
+        if not arg.strip():
+            raise Stop("about needs a path or a word, not an empty one")
+        if arg.endswith("/") or os.path.isdir(arg):
+            folders.append(os.path.relpath(os.path.realpath(arg), place.root))
+        elif "/" in arg or os.path.isfile(arg):
+            paths.append(relative(place.root, arg))
+        else:
+            words.append(re.compile(r"(?<!\w)%s(?!\w)" % re.escape(arg), re.IGNORECASE))
+    tree = Tree(place)
+    under = [f for f in (tree.files() if folders else [])
+             if any(d == "." or f.startswith(d + "/") for d in folders)]
+    found = []
+    for item in readable(place):
+        if not args.all and item.get("status") != "confirmed":
+            continue
+        by_word = any(w.search(item.get("id")) or w.search(item.claim) for w in words)
+        by_path = any(matches(item, p) for p in paths)
+        # an item whose about matches no file is stale: a path no longer brings it up
+        by_folder = any(matches(item, f) for f in under)
+        if by_word or by_folder or (by_path and (args.all or tree.has_match(item))):
+            found.append(item)
+    if args.json:
+        emit({"items": [i.as_dict() for i in found]})
+    elif not found:
+        print(nothing(place, "Nothing is recorded about %s." % ", ".join(args.terms)))
+    else:
+        for item in found:
+            status = " (%s)" % item.get("status") if args.all else ""
+            print("[%s] %s%s: %s" % (item.get("kind"), item.get("id"), status, item.claim))
+            for key in ("guards", "evidence"):
+                if item.entries(key):
+                    print("  %s: %s" % (key, ", ".join(item.entries(key))))
+
+
+def is_commit(root, ref):
+    return git(root, "rev-parse", "--verify", "--quiet", ref + "^{commit}") is not None
+
+
+def default_base(root):
+    """The first that exists of origin's default branch and the usual names."""
+    head = git_line(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    for ref in ([head] if head else []) + ["origin/main", "main", "origin/master", "master"]:
+        if is_commit(root, ref):
+            return ref
+    return None
+
+
+def changed_paths(place, base):
+    """Paths the branch changed and the commit it forked from, or why there are none."""
+    root = place.root
+    if not place.in_git:
+        return None, "not a git repository", None
+    if base is not None:
+        if base.startswith("-") or not is_commit(root, base):
+            raise Stop("--base %s is not a commit here" % base)
+    else:
+        base = default_base(root)
+        if base is None:
+            return None, "there is no origin/HEAD, origin/main, main, origin/master or master", None
+    fork = git_line(root, "merge-base", base, "HEAD")
+    if not fork:
+        return None, "%s and HEAD share no commit" % base, None
+    diff = ("diff", "--name-only", "--no-renames", "--no-relative", "-z")
+    paths = set(git_paths(root, *(diff + (fork, "HEAD"))))
+    paths.update(git_paths(root, *(diff + ("HEAD",))))
+    paths.update(git_paths(root, "ls-files", "-z", "--others", "--exclude-standard"))
+    return sorted(paths), None, fork
+
+
+def was_there(root, commit, guard):
+    """Whether the guard held in that commit, following links as the working tree would."""
+    path, sep, text = guard.partition("::")
+    parts, done, links = os.path.normpath(path).split("/"), "", 0
+    while parts:
+        current = os.path.join(done, parts.pop(0))
+        if not current or os.path.isabs(current):  # nothing a commit can be asked about
+            return False
+        entry = git(root, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", current)
+        meta, _, name = (entry or b"").split(b"\0")[0].partition(b"\t")
+        if name != os.fsencode(current):
+            return False
+        mode, kind, sha = meta.decode("ascii").split()
+        if mode == "120000":
+            links += 1
+            target = os.fsdecode(git(root, "cat-file", "blob", sha) or b"")
+            if links > 40 or not target:
+                return False
+            parts = os.path.normpath(os.path.join(done, target)).split("/") + parts
+            done = ""
+        elif parts:
+            done = current
+        else:
+            return kind == "blob" and (
+                not sep or text.encode("utf-8") in (git(root, "cat-file", "blob", sha) or b""))
+    return False
+
+
+def branch_had(root, fork, guard):
+    """Whether the guard held where the branch forked, or in one of its own commits."""
+    if was_there(root, fork, guard):
+        return True
+    path = guard.partition("::")[0]
+    # through a link the content changes under another path, so every commit is asked
+    limit = [] if through_link(root, fork, path) else ["--", path]
+    touched = git(root, "--literal-pathspecs", "rev-list", "--full-history", fork + "..HEAD", *limit)
+    return any(was_there(root, commit, guard) for commit in os.fsdecode(touched or b"").split())
+
+
+def through_link(root, fork, path):
+    """Whether a part of the path was a link where the branch forked, or in its commits."""
+    if not path:
+        return False
+    parts = os.path.normpath(path).split("/")
+    prefixes = ["/".join(parts[:n + 1]) for n in range(len(parts))]
+    seen = git(root, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", fork, "--", *prefixes) or b""
+    if any(entry.startswith(b"120000 ") for entry in seen.split(b"\0")):
+        return True
+    log = git(root, "--literal-pathspecs", "log", "--format=", "--raw", "-z", "-m", "--no-renames",
+              "--no-relative", "--full-history", fork + "..HEAD", "--", *prefixes) or b""
+    wanted = {os.fsencode(p) for p in prefixes}
+    fields = log.split(b"\0")
+    # a ":<old mode> <new mode> ..." field is followed by its path
+    return any(name in wanted and re.match(rb"\s*:(120000 |\d+ 120000 )", meta)
+               for meta, name in zip(fields, fields[1:]))
+
+
+def guard_problem(root, guard):
+    path, sep, text = guard.partition("::")
+    full = os.path.join(root, path)
+    if not os.path.isfile(full):
+        return "file"
+    if sep:
+        with open(full, "rb") as handle:
+            if text.encode("utf-8") not in handle.read():
+                return "text"
+    return None
+
+
+def replaced_files(root, item):
+    """Files named in the evidence that carry a **Replaced by:** line."""
+    found = []
+    for entry in item.entries("evidence"):
+        for word in [entry] + entry.split():
+            path = re.sub(r"(#.*|(:\d+)+)$", "", word.strip("`'\"();.:"))
+            full = os.path.join(root, path)
+            if path in found or not os.path.isfile(full):
+                continue
+            with open(full, "rb") as handle:
+                if re.search(rb"^\*\*Replaced by:\*\*", handle.read(), re.MULTILINE):
+                    found.append(path)
+    return found
+
+
+def cmd_check(place, args):
+    items, broken = load(place.store)
+    if broken:
+        for message in broken:
+            warn(message)
+        return 2
+    report = {k: [] for k in ("removed_guards", "not_on_branch", "touched", "stale_about",
+                              "replaced_decisions", "unguarded")}
+    confirmed = [i for i in items if i.get("status") == "confirmed"]
+    skipped = None
+    if items:
+        changed, skipped, fork = changed_paths(place, args.base)
+        # a branch with commits and no fork point: nothing to tell a removed guard by
+        no_base = not fork and place.in_git and is_commit(place.root, "HEAD")
+        tree = Tree(place)
+        for item in confirmed:
+            ident, kind, claim = item.get("id"), item.get("kind"), item.claim
+            if kind == "behaviour":
+                for guard in item.entries("guards"):
+                    why = guard_problem(place.root, guard)
+                    if why:
+                        removed = not fork or branch_had(place.root, fork, guard)
+                        why = "no base" if no_base else why
+                        report["removed_guards" if removed else "not_on_branch"].append(
+                            {"id": ident, "claim": claim, "guard": guard, "why": why})
+                if not item.entries("guards"):
+                    report["unguarded"].append({"id": ident, "claim": claim})
+            paths = [p for p in changed or [] if matches(item, p)]
+            if paths:
+                report["touched"].append({"id": ident, "kind": kind, "claim": claim, "paths": paths})
+            if not tree.has_match(item):
+                report["stale_about"].append({"id": ident, "about": item.entries("about")})
+            for path in replaced_files(place.root, item):
+                report["replaced_decisions"].append({"id": ident, "path": path})
+    note = skipped and "Changed paths are not listed: %s." % skipped
+    if args.json:
+        if note:
+            warn(note)
+        emit(report)
+    else:
+        lines = []
+        for r in report["removed_guards"]:
+            gone = {"file": "the file is gone", "text": "the text is gone",
+                    "no base": "missing, and nothing could be compared; "
+                               "--base <ref> names the branch to compare with"}[r["why"]]
+            lines.append("FAIL %s: guard %s: %s" % (r["id"], r["guard"], gone))
+        for r in report["not_on_branch"]:
+            lines.append("note: %s: guard %s: not on this branch" % (r["id"], r["guard"]))
+        for r in report["touched"]:
+            lines.append("changed: %s covers %s" % (r["id"], ", ".join(r["paths"])))
+        for r in report["stale_about"]:
+            lines.append("stale: %s is about %s, which matches no file" % (r["id"], ", ".join(r["about"])))
+        for r in report["replaced_decisions"]:
+            lines.append("replaced: %s cites %s, which carries Replaced by" % (r["id"], r["path"]))
+        for r in report["unguarded"]:
+            lines.append("unguarded: %s has no guard" % r["id"])
+        if note:
+            lines.append(note)
+        if not items:
+            lines = [nothing(place, "Nothing is recorded yet.")]
+        print("\n".join(lines or ["Nothing to report."]))
+    return 1 if report["removed_guards"] else 0
+
+
+# ---- the PreToolUse hook
+
+BLIND = ("staff-reviewer", "inquisitor")
+FILE_TOOLS = ("Read", "Edit", "Write")
+CAP = 2000
+KEEP_DAYS = 7
+DENY_REASON = ("Reviewers do not open the knowledge folder or a case list, so the review stays unbiased. "
+               "To leave case lists out of a diff, end it with: -- . ':(exclude)*.cases.md'")
+HEADER = ("Project knowledge on record for %s (confirmed by the owner). Each item is a claim with "
+          "evidence: follow it, and if the code contradicts it, report the conflict instead of "
+          "deciding which is right.")
+
+
+def hook_output(**fields):
+    print(json.dumps({"hookSpecificOutput": dict(hookEventName="PreToolUse", **fields)},
+                     ensure_ascii=False))
+
+
+def forbidden_text(text):
+    text = text.casefold()
+    return ".se/knowledge" in text or ".cases.md" in text
+
+
+def text_of(data, key):
+    value = data.get(key)
+    return value if isinstance(value, str) else ""
+
+
+def names_se(path):
+    return ".se" in os.path.normpath(path).casefold().split("/")
+
+
+def leaves_out(word):
+    """An argument that keeps files out of a search or a diff."""
+    if word.startswith(("!", ":!", ":^", "-g!", "--exclude=", "--exclude-dir=", "--glob=!", "--iglob=!")):
+        return True
+    magic = re.match(r":\(([^)]*)\)", word)
+    return bool(magic) and "exclude" in magic.group(1).split(",")
+
+
+def aimed_words(words):
+    """The words of one command it may be aimed at, without those that only leave files out."""
+    # -E excludes for fd, but not for grep or cat; -g and --glob exclude only with a !
+    fd = bool(words) and os.path.basename(words[0].lstrip("($`{")) in ("fd", "fdfind")
+    kept = []
+    for n, word in enumerate(words):
+        before = words[n - 1] if n else ""
+        negated = (n > 1 and words[n - 2] in ("-not", "!")
+                   and before in ("-name", "-iname", "-path", "-ipath"))
+        pruned = before == "-path" and words[n + 1:n + 3] == ["-prune", "-o"]
+        if not (negated or pruned or before in ("--exclude", "--exclude-dir")
+                or (fd and before == "-E") or leaves_out(word)):
+            kept.append(word)
+    return kept
+
+
+def shell_words(command, operators):
+    """The words of a shell line, each run of the operator characters as a word of its own."""
+    import shlex
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=operators)
+    lexer.whitespace = " \t\r" if "\n" in operators else " \t\r\n"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        return list(lexer)
+    except ValueError:  # an unbalanced quote
+        plain = "[%s]+|[^ \t\r\n%s]+" % ((re.escape(operators),) * 2)
+        return [w.strip("'\"") for w in re.findall(plain, command)]
+
+
+def commands_in(command):
+    """The line's words, one list for each command in it."""
+    parts = [[]]
+    for word in shell_words(command, ";&|\n"):
+        if word and not word.strip(";&|\n"):
+            parts.append([])
+        else:
+            parts[-1].append(word)
+    return parts
+
+
+def aimed_at_hidden(tool, given, cwd):
+    """True when a reviewer's call goes for the store or a case list."""
+    if tool == "Bash":
+        # an exclude keeps a file out of a diff, so naming it there is fine
+        words = [w for part in commands_in(text_of(given, "command")) for w in aimed_words(part)]
+        return forbidden_text(" ".join(words)) or any(names_se(w.strip("();&|<>`")) for w in words)
+    if tool in FILE_TOOLS:
+        paths, texts = [text_of(given, "file_path")], []
+    elif tool in ("Grep", "Glob"):
+        path, pattern = text_of(given, "path"), text_of(given, "pattern")
+        paths = [path]
+        glob = text_of(given, "glob")
+        globbed = " ".join(g for g in re.split(r"[\s,]+", glob) if not g.startswith("!"))
+        texts = [path, pattern, globbed, os.path.join(path, pattern)]
+        if names_se(path) or any(re.match(r"(\./)*\.se/", t, re.IGNORECASE) for t in (pattern, glob)):
+            return True
+    else:
+        return False
+    if any(map(forbidden_text, texts)):
+        return True
+    paths = [p for p in paths if p]
+    if not paths:
+        return False
+    try:
+        store = os.path.realpath(Place(cwd).store).casefold()
+    except Stop:
+        store = None  # no repository: the names below still count
+    se = os.path.dirname(store) if store else ""
+    hidden = [h for h in (store, se if os.path.basename(se) == ".se" else None) if h]
+    for path in paths:
+        full = os.path.join(cwd, path)
+        for form in (os.path.normpath(full), os.path.realpath(full)):
+            form = form.casefold()
+            if form.endswith(".cases.md") or forbidden_text(form):
+                return True
+            if any(form == h or form.startswith(h + os.sep) for h in hidden):
+                return True
+    return False
+
+
+def context_text(path, items, cap=CAP):
+    lines = []
+    for item in items:
+        line = "- [%s] %s: %s" % (item.get("kind"), item.get("id"), " ".join(item.claim.split()))
+        if item.get("kind") == "behaviour" and item.entries("guards"):
+            line += " (guarded by %s)" % ", ".join(item.entries("guards"))
+        lines.append(line)
+    import shlex
+    header = HEADER % path
+    text = "\n".join([header] + lines)
+    if len(text) <= cap:
+        return text
+
+    def footer(left):
+        return "%d more left out; run: facts about %s" % (left, shlex.quote(path))
+
+    kept = [header]
+    room = cap - len(footer(len(lines))) - 1
+    for line in lines:
+        if len("\n".join(kept + [line])) <= room:
+            kept.append(line)
+    return "\n".join(kept + [footer(len(lines) - len(kept) + 1)])
+
+
+def prune_seen(folder):
+    import datetime
+    oldest = datetime.date.fromisoformat(today()) - datetime.timedelta(days=KEEP_DAYS)
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(folder, name)
+        try:
+            if datetime.date.fromtimestamp(os.lstat(path).st_mtime) < oldest:
+                os.unlink(path)
+        except OSError as error:
+            warn("old seen-state %s stays: %s" % (name, error.strerror))
+
+
+def seen_before(record, path):
+    """Whether this agent was already shown the path. Unreadable counts as not."""
+    line = json.dumps(path)
+    try:
+        with open(record, encoding="utf-8") as handle:
+            return line in handle.read().splitlines()
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeDecodeError):
+        warn("the seen-state cannot be read, so items may be shown again")
+        return False
+
+
+def remember(record, path):
+    try:
+        os.makedirs(os.path.dirname(record), exist_ok=True)
+        with open(record, "ab") as handle:
+            handle.write((json.dumps(path) + "\n").encode("ascii"))
+    except OSError as error:
+        warn("the seen-state cannot be written: %s" % error.strerror)
+
+
+def checkout_of(path):
+    """The checkout a file belongs to, found from its nearest existing folder."""
+    folder = os.path.dirname(path)
+    while not os.path.isdir(folder) and folder != os.path.dirname(folder):
+        folder = os.path.dirname(folder)
+    return checkout_at(folder)
+
+
+@functools.lru_cache(maxsize=None)
+def checkout_at(folder):
+    try:
+        place = Place(folder)
+    except Stop:
+        return None
+    return place if place.in_git else None
+
+
+def item_paths(cwd, target):
+    """The store a file's items are in and its paths there, or nothing."""
+    # the file a link points to, then the link's own path; each in its own checkout
+    real = os.path.realpath(os.path.join(cwd, target))
+    named = os.path.normpath(os.path.join(cwd, target))
+    named = os.path.join(os.path.realpath(os.path.dirname(named)), os.path.basename(named))
+    place, forms = None, []
+    for path in (real, named):
+        here = checkout_of(path)
+        if here and (place is None or here.store == place.store):
+            place = place or here
+            forms.append(os.path.relpath(path, here.root))
+    if place is None or not os.path.isdir(place.store):
+        return None
+    return place.store, forms
+
+
+def confirmed_in(store):
+    prune_seen(os.path.join(store, ".seen"))
+    items, broken = load(store)
+    for message in broken:
+        warn(message)
+    return [i for i in items if i.get("status") == "confirmed"]
+
+
+def deliver(data, targets, cwd):
+    """Show each file's items once to each agent, all of them within one cap."""
+    who = "%s\0%s" % (data.get("session_id") or "", data.get("agent_id") or "main")
+    stores, blocks, records, taken, used = {}, [], [], set(), 0
+    for target in targets:
+        where = item_paths(cwd, target)
+        if where is None:
+            continue
+        store, forms = where
+        if store not in stores:
+            stores[store] = confirmed_in(store)
+        found = [i for i in stores[store] if any(matches(i, f) for f in forms)]
+        if not found or (store, forms[0]) in taken:
+            continue
+        import hashlib
+        name = hashlib.sha256(who.encode("utf-8", "replace")).hexdigest()[:32]
+        record = os.path.join(store, ".seen", name)
+        if seen_before(record, forms[0]):
+            continue
+        room = CAP - used
+        text = context_text(forms[0], found, room)
+        # behind another file, one with no room for any item waits for a later call
+        if blocks and (len(text) > room or "\n- [" not in text):
+            continue
+        taken.add((store, forms[0]))
+        blocks.append(text)
+        records.append((record, forms[0]))
+        used += len(text) + 1
+    if not blocks:
+        return
+    hook_output(additionalContext="\n".join(blocks))
+    sys.stdout.flush()
+    for record, path in records:
+        remember(record, path)
+
+
+def named_files(command, cwd):
+    """The words of a shell line that are files, or that it is about to write."""
+    found, before, looked = [], "", 0
+    for word in shell_words(command, "();<>|&\n"):
+        if word and not word.strip("();<>|&\n"):
+            before = word
+            continue
+        written, before = ">" in before, ""
+        looked += 1
+        if looked > 40:
+            break
+        if not word or any(c in word for c in "*?["):
+            continue
+        path = os.path.join(cwd, word)
+        if os.path.isfile(path) or (written and not os.path.lexists(path)
+                                    and os.path.isdir(os.path.dirname(path))):
+            found.append(word)
+    return found
+
+
+def hook():
+    """Never breaks a tool call: the caller turns every failure into exit 0."""
+    try:
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise Stop("hook input is not JSON")
+    if not isinstance(data, dict) or not isinstance(data.get("tool_input"), dict):
+        raise Stop("hook input has no tool_input")
+    given, tool = data["tool_input"], data.get("tool_name")
+    cwd = text_of(data, "cwd")
+    if not os.path.isdir(cwd):
+        cwd = os.getcwd()
+    if text_of(data, "agent_type").rsplit(":", 1)[-1] in BLIND:
+        if aimed_at_hidden(tool, given, cwd):
+            hook_output(permissionDecision="deny", permissionDecisionReason=DENY_REASON)
+    elif tool in FILE_TOOLS:
+        target = text_of(given, "file_path")
+        if target:
+            deliver(data, [target], cwd)
+    elif tool == "Bash":
+        # no file named: no git call, as this runs before every shell command
+        targets = named_files(text_of(given, "command"), cwd)
+        if targets:
+            deliver(data, targets, cwd)
+
+
+def run_hook():
+    try:
+        hook()
+        sys.stdout.flush()
+    except Exception as error:  # a hook must never break a tool call
+        try:
+            warn("hook: %s" % " ".join(str(error).split()))
+        except OSError:
+            pass
+    return 0
+
+
+# ---- command line
+
+def parser():
+    import argparse
+
+    class Parser(argparse.ArgumentParser):
+        def __init__(self, *args, **kwargs):
+            kwargs["allow_abbrev"] = False
+            super().__init__(*args, **kwargs)
+
+        def error(self, message):
+            raise Stop("%s: %s" % (self.prog, " ".join(message.split())))
+
+    top = Parser(prog="facts")
+    verbs = top.add_subparsers(dest="verb", parser_class=Parser)
+    p = verbs.add_parser("about")
+    p.add_argument("terms", nargs="+", metavar="path-or-word")
+    p.add_argument("--all", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(run=cmd_about)
+    p = verbs.add_parser("list")
+    p.add_argument("--status", choices=STATUSES)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(run=cmd_list)
+    p = verbs.add_parser("add")
+    p.add_argument("--kind", required=True, choices=KINDS)
+    p.add_argument("--id", required=True)
+    p.add_argument("--about", required=True, action="append")
+    p.add_argument("--evidence", required=True, action="append")
+    p.add_argument("--guards", action="append")
+    p.add_argument("claim")
+    p.set_defaults(run=cmd_add)
+    p = verbs.add_parser("confirm")
+    p.add_argument("id")
+    p.set_defaults(run=cmd_confirm)
+    p = verbs.add_parser("close")
+    p.add_argument("id")
+    p.add_argument("--why", required=True)
+    p.add_argument("--replaced-by")
+    p.add_argument("--by", choices=("owner", "peer"), default="owner")
+    p.set_defaults(run=cmd_close)
+    p = verbs.add_parser("reopen")
+    p.add_argument("id")
+    p.add_argument("--why", required=True)
+    p.set_defaults(run=cmd_reopen)
+    p = verbs.add_parser("guard")
+    p.add_argument("id")
+    p.add_argument("--guards", required=True, action="append")
+    p.add_argument("--why", required=True)
+    p.add_argument("--by", choices=("owner", "peer"), default="owner")
+    p.set_defaults(run=cmd_guard)
+    p = verbs.add_parser("check")
+    p.add_argument("--base")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(run=cmd_check)
+    return top
+
+
+def main(argv):
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    try:
+        if not argv or argv[0] in ("-h", "--help"):
+            print(USAGE)
+            return 0
+        if argv[0] == "hook":
+            return run_hook()
+        args = parser().parse_args(argv)
+        return args.run(Place(), args) or 0
+    except Stop as why:
+        warn(str(why))
+    except OSError as error:
+        warn("%s: %s" % (error.filename or "file error", error.strerror))
+    except Exception as error:  # 1 means a check failed, so a crash must not exit with it
+        warn("internal error: %s: %s" % (type(error).__name__, " ".join(str(error).split())))
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
