@@ -1,0 +1,376 @@
+# Right the first time (working rules, cases, knowledge base)
+
+Status: approved by the owner on 2026-12-29 ("Yes - approved - start building").
+Baseline before any change: `bash tests/run.sh` PASS.
+
+Inputs: `scratchpad/context-module/research/landscape.md`, se's archived plans,
+fancy-chat's `docs/decisions.md`, the manager plugin clone under
+`scratchpad/context-module/`.
+
+## Problem
+
+1. **Builders miss cases.** Almost every feature comes back with 2-3 issues and
+   needs 2-3 more rounds. On four se branches, reviews found about 37 problems
+   after builders reported done (my classification from the archived plans; a
+   count can shift by one or two):
+
+   | Kind | Count |
+   |---|---|
+   | Odd or bad input | 14 |
+   | A state the happy path did not have | 11 |
+   | A different environment | 5 |
+   | Loose matching | 3 |
+   | Failure handling | 2 |
+   | Speed at real size | 1 |
+   | Docs not updated | 1 |
+   | Did not know an existing feature | 0 |
+
+2. **Lessons and features are forgotten.** The same kinds of miss came back on
+   three of the four branches. In fancy-chat a rebuild cut about 25 behaviours
+   (`80265d14`) and three live rules nearly lost their only tests (`07854072`);
+   4 of 14 sampled review findings there were "did not know what exists".
+
+3. **Docs are rewritten mid-discussion.** The session writes a plan and a page
+   before the owner has reacted, then rewrites both after every correction.
+   Cause in se: `skills/plan/SKILL.md` says to make a page when presenting a
+   plan, calls `grill` only "when anything is unclear", and the stage gates in
+   `PRINCIPLES.md` do not cover "answer → doc update".
+
+## Objectives
+
+| # | Objective | How it is checked |
+|---|---|---|
+| 1 | Discuss first, write once | A follow-up question on a plan under discussion gets a chat answer and no file change. Headless trial run. |
+| 2 | Pages only when nearly decided | A plan gets one page, at the approval point. |
+| 3 | Work passes review the first time | At most one should-fix at first review and one round, over the next three features. A target, not a promise. |
+| 4 | No mistake is made twice | No later review finds a problem matching a confirmed pitfall for that file. |
+| 5 | No feature dropped without the owner's word | Every plan marks each confirmed behaviour kept, changed or removed. |
+| 6 | No live rule loses its test quietly | `facts check` exits 1 when a guard test of a confirmed behaviour is removed; a peer agent then rules. |
+| 7 | Reviewers are not steered, for or against | Reviewer input is unchanged; nothing from the store or the case lists is passed. |
+| 8 | The owner confirms what goes in | Agents only propose pitfalls and behaviours. One exception, chosen by the owner: the peer ruling in 6. |
+| 9 | Sessions stay as light as today | `se context` totals unchanged. |
+| 10 | A measured answer | Written result after three features: findings, rounds, time, tokens. |
+
+## Approach
+
+One build: one worktree, one plan, one pull request, built in waves.
+
+### Part 1. Working rules ("discuss first, write once")
+
+The flow for any plan:
+
+1. The owner gives the objective.
+2. Homework: existing files, past decisions, research.
+3. Grill round (fixed step): three or four lines of what was found, then a
+   short list of numbered questions, each with a recommended answer. Every
+   round covers what "done" looks like, what must not change, what is out of
+   scope, and what has gone wrong before in the area. Only decisions that
+   change the plan are asked; small calls are made and listed as decided.
+4. Findings and the proposed plan, in chat.
+5. The session judges when the discussion is concluded: no question of its own
+   is unanswered and the owner's last message brought no new correction. It
+   states the conclusion in a few lines and updates the doc in the same turn.
+6. The page is made once, when the plan is nearly decided and ready for
+   approval. Pages are for things nearly decided or made to be looked at:
+   screens, user flows, approvals, code organisation.
+7. Approving the plan stays a separate, explicit gate.
+
+Covers every doc and plan. Lives in the plan skill; `PRINCIPLES.md` gains a few
+words in its list of stage boundaries (45 bytes free of 6,400).
+
+### Part 2. Cases before code
+
+- Each plan step has a case list: the bad inputs, unusual states, failures and
+  environments that must hold, one line and one id each.
+- Case lists live in their own file beside the plan, not inside it, because
+  the staff reviewer reads the plan.
+- Sources: confirmed pitfalls for the files the step touches; one blind
+  cases-only pass by the inquisitor (plan and repo only); the grill round.
+- The builder writes one failing test per case first and reports case → test.
+- `se cases` (zero LLM) fails when a case id has no test naming it. Run before
+  a step is ticked and by `/se:pr`.
+
+### Part 3. Knowledge base, in se only
+
+- One small file per item; kinds `pitfall` and `behaviour`; flat `key: value`
+  header (`id`, `kind`, `status`, `about`, `guards`, `evidence`, `since`,
+  `until`, `replaced_by`), then the one-line claim. Field names follow the
+  manager plugin's store.
+- Rules: no item without evidence; the owner confirms; closed, never deleted.
+- **Where:** a git-ignored folder in the project's repo, `.se/knowledge/`, in
+  the main checkout. Every worktree reads and writes that one folder. "For
+  now", by the owner's choice.
+- **Script:** `scripts/facts` (Python 3 standard library, zero LLM): `about`,
+  `add`, `confirm`, `close`, `check`. No call into `scripts/se`.
+- **Delivery:** at plan time (`facts about` feeds the "what already exists"
+  section and seeds case lists); at edit time (a `PreToolUse` hook shows a
+  file's confirmed items once per file per session; silent otherwise); at pull
+  request time (`facts check`).
+- **Capture:** after a review, each should-fix is proposed as a pitfall; new
+  behaviours from the plan's checklist are proposed too. The owner confirms.
+
+### Part 4. Reviewers are not steered, and the peer ruling
+
+- `staff-reviewer` and `inquisitor` (change mode) are passed nothing from the
+  store, no case list, no earlier findings. One line each tells them not to
+  open the cases file or `.se/knowledge/`. Their existing stances stay.
+- Scripts compare afterwards: `se cases`, `facts check`, and a match of
+  findings against case lists for the trial's numbers.
+- A fact is a claim with evidence. `facts check` lists facts whose evidence
+  cites a decision carrying `Replaced by:`.
+- **Removed guard test:** `facts check` stops the pull request. A fresh peer
+  agent on Fable, which has seen nothing of the branch and is never its
+  reviewer, gets the behaviour, its evidence, the removed test and the diff.
+  It decides whether the removal makes sense and backs the decision with
+  facts (file and line). Yes → the behaviour is closed with the ruling
+  recorded, and the pull request report lists it so the owner can overrule.
+  No → the pull request stays stopped. (The report line and the overrule are
+  my derivation of the owner's answer.)
+
+### Alternatives considered
+
+- Knowledge base alone: would have prevented about 6 or 7 of the 37.
+- More review rounds: finds the same misses later, at higher cost.
+- A stronger builder model: not tried; the cheaper fix is measured first.
+- Knowledge base tracked in git and reviewed by pull request: my first
+  proposal; the owner chose a git-ignored folder for now.
+- A separate plugin repo now, or lifting the manager plugin's store: the
+  owner chose se first, refactor when satisfied.
+
+## Files touched
+
+`PRINCIPLES.md`, `skills/plan/SKILL.md`, `agents/explainer.md`,
+`agents/builder.md`, `agents/inquisitor.md` (cases-only mode),
+`agents/staff-reviewer.md` and `skills/review/SKILL.md` (one line each),
+`agents/peer.md` (new), `skills/pr/SKILL.md`, `skills/check-sins/SKILL.md`
+(cases mode), `skills/setup/SKILL.md` (where the folder lives; `facts` makes
+it and its ignore entry), `scripts/se` (`cases`), `scripts/facts` (new; the
+hook is its `hook` verb, so there is no separate hook script),
+`hooks/hooks.json`, `tests/`, `README.md`, `CHANGELOG.md`, `docs/decisions/`.
+
+## Non-goals
+
+- No change to the manager plugin; no separate repo.
+- No embeddings, database or MCP server; nothing added to session start.
+- No bulk import of old plans or findings.
+- No change to the builder's model; no change to the two review stances.
+- Review, check-sins and retro keep their pages; only the plan flow changes.
+
+## Risks and unknowns
+
+- **The working rules rest on wording.** No script can tell when a discussion
+  has concluded.
+- **A git-ignored store** is absent from cloud sessions and other clones, has
+  no history beyond its own files, and is removed by `git clean -x`.
+- **One shared folder:** an item confirmed during unmerged work is visible to
+  every branch at once.
+- **The peer can be wrong.** Its ruling cites facts and is listed for the
+  owner; a wrongly closed behaviour can be reopened.
+- **Case lists become filler or slow the build.** The trial counts both.
+- **Reviewers can open any file.** Unknown whether a hook can block one agent
+  type; wave 1 finds out.
+- **Unknown: does edit-time hook text reach a builder subagent?** Wave 1.
+- **Unknown: does an agent definition accept the Fable model?** Wave 1.
+- **`se plans` may list the cases file as a plan.** Handled in wave 2.
+- **Empty store at the start.** Its share grows branch by branch.
+
+## Steps
+
+Waves run in order; the owner approves each. Steps inside a wave are
+independent.
+
+Wave 1 (try-out, no shipped code):
+1. Edit-time text reaches a builder → verify: headless transcript shows it, or
+   the fallback (orchestrator pastes it into the dispatch) is chosen.
+2. A hook can keep a reviewer out of a path → verify: transcript shows the
+   refusal, or the one-line instruction is accepted as the limit.
+3. An agent definition on Fable loads → verify: `claude plugin validate`.
+
+Wave 2 (parallel):
+4. Working rules in the principles and the plan skill, explainer wording
+   → verify: wording tests green; `PRINCIPLES.md` within 6,400 bytes.
+5. `scripts/facts` with its verbs → verify: its tests green; `check` exits 1
+   on a fixture that removes a guard test.
+6. `se cases` → verify: exits 1 for a case with no test, 0 when each has one;
+   `se plans` does not list the cases file.
+
+Wave 3:
+7. Plan skill wiring: what-exists section, case lists, blind case hunt
+   → verify: fixture plan touching a path with items lists them.
+8. Builder: one failing test per case, case → test report → verify: wording
+   tests; fixture run.
+9. Edit-time hook and setup scaffold → verify: hook tests; `se context`
+   totals unchanged.
+10. Peer agent and the pull request step → verify: fixture branch that removes
+    a guard test is stopped and the peer is dispatched with only the four
+    inputs.
+11. Reviewer one-liners → verify: reviewer dispatch text unchanged otherwise.
+
+Wave 4:
+12. README, CHANGELOG, decision entries, full suite, blind staff review
+    → verify: suite green; findings fixed or put to the owner.
+
+After the merge: measured trial on the next three features (objective 10).
+
+## Decided by the owner (2026-12-29)
+
+Manager plugin untouched, se first. Reviewers not biased for or against;
+existing stances stay. Discuss first, write once, with the grill as the fixed
+second step; the session derives the conclusion. Pages for things nearly
+decided. Plan skill only; every doc and plan. A few words in the principles.
+One build. Knowledge base in a git-ignored folder in the project repo, one
+shared folder. Target of one should-fix at first review. Script named `facts`.
+A removed guard test is stopped and ruled on by a peer agent on Fable, with
+facts. Few questions, no mundane ones.
+
+## Interfaces (fixed before wave 2; small calls made by the session)
+
+**Store.** `<main checkout>/.se/knowledge/<id>.md`, one item per file. The main
+checkout is the parent of `git rev-parse --path-format=absolute
+--git-common-dir`. `FACTS_DIR` overrides the folder and `FACTS_TODAY` the date
+(tests). An id is `[a-z0-9][a-z0-9-]*`. File format:
+
+```
+---
+id: backup-entry-is-a-link
+kind: pitfall
+status: candidate
+about: ["scripts/se", "hooks/**"]
+guards: ["tests/test-se.sh::backup entry is a symlink"]
+evidence: ["commit 8a2005f", "owner 2026-12-20"]
+since: 2026-12-29
+until:
+replaced_by:
+closed_why:
+closed_by:
+---
+A backup entry can be a linked file. Copy what it points to.
+```
+
+`kind` is `pitfall` or `behaviour`; `status` is `candidate`, `confirmed` or
+`closed`. A list is a JSON array of strings, so an entry may hold a comma, a
+bracket or a space (`app/[id]/page.ts`). `about` holds repo-relative path
+globs: only `*` and `**` are special (`**` crosses folders).
+A guard is `path` or `path::text` (the text must occur in the file).
+
+**`scripts/facts`** (Python 3 standard library, no call into `scripts/se`).
+Exit 0 ok, 1 a check failed, 2 usage or a broken store.
+
+- `facts about <path-or-word>... [--all] [--json]`: confirmed items whose
+  `about` matches a path, or whose id or claim holds the word as a whole word.
+  `--all` adds candidates and closed items.
+- `facts list [--status s] [--json]`: every item, one line each.
+- `facts add --kind k --id i --about a [--about b] --evidence e [--evidence f]
+  [--guards g] "<claim>"`: writes a candidate. Each flag value is one entry,
+  kept verbatim.
+- `facts confirm <id>`; `facts close <id> --why "<reason>" [--replaced-by id]
+  [--by owner|peer]`: a closed file stays, with `until` set.
+- `facts check [--base <ref>] [--json]`: exit 1 when a confirmed behaviour has
+  a guard whose file is gone or whose `::text` is gone. Also lists, without
+  failing: confirmed items in paths the branch changed, items whose `about`
+  matches no file, items whose evidence names a decision file carrying
+  `**Replaced by:**`, behaviours with no guard.
+- `facts hook`: reads a `PreToolUse` JSON on stdin (wave 3).
+
+**Cases.** `docs/plan/<branch>.cases.md` beside the plan (same name
+flattening). Format: `## Step <n>` headings, then `- C<n>.<m> <text>` lines.
+`se cases [--step <n>]` exits 1 when a case id is not named, as a whole token,
+in a file the branch added or changed against its base (committed or not,
+untracked included, ignored files and `docs/` excluded); 0 otherwise; 2 for a
+malformed cases file.
+
+**Wave 3 additions (small calls made by the session).**
+
+- `facts hook` reads one `PreToolUse` JSON on stdin (`tool_name`,
+  `tool_input`, `cwd`, `session_id`, and for a subagent `agent_id` and
+  `agent_type`, which looks like `se:builder`). It always exits 0.
+  - Delivery: on Read, Edit or Write of a file with confirmed items it prints
+    `{"hookSpecificOutput": {"hookEventName": "PreToolUse",
+    "additionalContext": "…"}}`, once per file per session per agent
+    (seen-state under `<store>/.seen/`, pruned after seven days), capped at
+    2,000 characters. Read is included because wave 1 showed text given at
+    Edit arrives after the edit is composed.
+  - Blind reviewers: when `agent_type` ends in `staff-reviewer` or
+    `inquisitor`, nothing is delivered, and a Read, Grep, Glob or Bash aimed
+    at the store or at a `*.cases.md` file is denied
+    (`"permissionDecision": "deny"` with a reason).
+- `facts reopen <id> --why "<reason>"`: a closed item becomes confirmed again
+  (the owner overruling a peer ruling); `until` is cleared and the earlier
+  closing reason is kept in a `history` line.
+- `facts guard <id> --guards <g> [--guards <h>] --why "<reason>" [--by
+  owner|peer]`: replaces a confirmed behaviour's guards (each must exist) and
+  keeps the old ones in `history`. Added after the step-10 builder pointed out
+  that closing a behaviour another test still guards drops something that
+  still exists. The peer names such a test on a `STILL GUARDED BY:` line.
+- The hook lets a reviewer's Bash command through when it names cases files
+  only inside an exclude pathspec (`':(exclude)*.cases.md'`): the cases file
+  is part of the branch, so reviewers are told to keep it out of their diff.
+- The hook finds a file's checkout from the file itself, not from the
+  session's folder, so a session standing in the main checkout that edits a
+  file inside a worktree is shown that file's items.
+- After the blind review: `facts check` counts a guard as removed only when
+  it was there at the branch's base, or in any commit the branch made, and is
+  gone now; with no base to compare with it exits 1 and names `--base`; one
+  the branch never had is listed under `not_on_branch` and stops nothing (the store is shared, so
+  another worktree's new guard is missing here). `confirm` refuses a
+  behaviour whose guard is not there. `reopen` restores the status the item
+  had before closing (`closed_from`). `about` takes a folder. `se cases`
+  counts a case id only in a test file (test or spec in its path) and exits
+  2 on any line under a step that holds a case id and is not a case line;
+  an id counts only on a line the branch added. With no `--base`, `check` compares with
+  the branch `origin/HEAD` names, then `origin/main`, `main`,
+  `origin/master`, `master`. Inside a submodule the store is the
+  submodule's own; a bare repository is refused.
+- Later rounds: the hook also speaks on a shell command that names a file
+  (a live run showed a builder appending with `echo >>` and seeing nothing);
+  an absolute path is stored relative to the checkout its file is in, or
+  refused; an unexpected error exits 2; more spellings of "leave the cases
+  files out" are let through for reviewers; `se cases` follows renames and
+  ignores whitespace-only changes.
+- Creating the store adds `.se/` to the main checkout's `.git/info/exclude`
+  when `.se` is not already ignored, so no commit is needed.
+- The cases file also carries a `## What already exists` section (one line
+  per confirmed behaviour: kept, changed or removed). It lives there, not in
+  the plan, because the staff reviewer reads the plan.
+- The peer agent is `agents/peer.md`, model `fable`, read-only. Its ruling
+  starts with `REMOVAL MAKES SENSE` or `REMOVAL DOES NOT MAKE SENSE`.
+
+## TODO
+
+Wave 1 (try-out, no shipped code):
+- [x] 1. Text added by a hook at edit time reaches a builder subagent → verify: a headless run's transcript shows the subagent acting on it, or the fallback is recorded here
+  - Yes (Claude Code 2.1.358, 2026-12-29). The builder subagent added the marker line and named the fact in its report. The text arrived with its first Edit, after that edit was composed, so it needed a second edit. Wave 3: deliver on the first Read of a file as well as on Edit and Write.
+- [x] 2. A hook can refuse one agent type a path → verify: transcript shows the reviewer refused and the main session not, or the limit is recorded here
+  - Yes for Read. Hook input carries `agent_type` (`<plugin>:<agent>`; absent in the main session) and `agent_id`. The reviewer's Read was refused with the hook's reason; the main session read the same file. Limit: for Bash the hook sees only the command text, so `cat secret-cases.md` is refused but `cat secret*` is not. The one-line instruction stays as well.
+- [x] 3. A plugin agent set to run on Fable loads and runs on it → verify: plugin validation passes and the run's transcript names the model
+  - Yes. `claude plugin validate` passed with `model: fable`; the run's usage lists `claude-fable-5-2` for the subagent.
+  - Evidence for 1-3: `scratchpad/tryout/out/` in this worktree (not committed).
+
+Wave 2 (parallel):
+- [x] 4. The plan flow is objective, homework, grill, findings, conclusion, one write, one page; the stage boundaries name the doc update → verify: wording tests green; the principles file within its byte budget
+  - Done. 38 wording tests. The principles file gained its own line, "Discuss first; write docs once concluded.", instead of an entry in the list of boundaries that wait for an explicit go-ahead: the owner decided the session judges the conclusion itself. File is 6,399 of 6,400 bytes.
+  - A three-turn trial run (Sonnet) first wrote the plan in the turn that first showed it. The skill now also requires that the owner has replied to the plan as it stands. Rerun: questions, then the plan in chat with nothing written, then one write after "looks right", then a stop for approval. Evidence: `scratchpad/e2e/out/` (not committed).
+- [x] 5. `facts` finds, adds, confirms, closes and checks items in the shared ignored folder → verify: its tests green; `check` exits 1 on a fixture that removes a guard test and 0 once the behaviour is closed
+  - Done. 188 tests. Lists are stored as JSON arrays so a path may hold a bracket or a comma. On a live fixture, `check` exited 0 on main and 1 on a branch that dropped the guarding test.
+- [x] 6. `se cases` fails a step whose case has no test → verify: exits 1 then 0 on a fixture; `se plans` does not list a cases file
+  - Done. 56 tests. With no base branch to compare against it exits 1 and says nothing was checked. A cases file in the archive is found like a filed plan.
+
+Wave 3:
+- [x] 7. A plan lists what already exists in the paths it touches and carries a case list per step from a blind case hunt → verify: fixture plan run
+  - Done as wording: 45 tests. The plan skill asks `facts about` for each path, keeps pitfalls out of the plan, writes the cases file and runs the case hunt blind. The inquisitor and check-sins gained a cases mode.
+  - Live: in a trial plan run on a fixture with one confirmed behaviour, the homework named that behaviour and said it would be kept. The case hunt itself was not run live.
+- [x] 8. A builder writes one failing test per case first and reports case to test → verify: wording tests; fixture run
+  - Done as wording: part of 19 tests. A case the builder cannot make hold is reported as blocked, never dropped or reworded.
+  - Live: a builder given three cases wrote one test per case with the case id in it and reported the case-to-test list. Its test run was refused by the trial's own permission list, so "failing first" was not observed; the tests pass when run by hand.
+- [x] 9. An agent's first edit of a file with confirmed items shows them once; setup makes the ignored folder → verify: hook tests; `se context` totals unchanged
+  - Done. 198 hook tests and 4 wiring tests. Live, with this plugin loaded: a builder was shown the item for a file on its first Read and applied it. `se context` still reports nothing loaded at session start. Setup scaffolds nothing: `facts` makes the folder and its ignore entry on first use. The hook costs about 50 ms a call.
+- [x] 10. A pull request that removes a guard test is stopped and a fresh peer agent rules with cited facts → verify: fixture branch stopped; the peer's dispatch carries only the four inputs
+  - Done. 54 wording tests. Live: the peer ran on Fable, given the four inputs only, and ruled `REMOVAL DOES NOT MAKE SENSE` with four cited lines on a branch that dropped a test and left the code alone. Its diff command was simplified after that run tripped on the first form. The pr step itself (stop, dispatch, close) is wording and was not run end to end.
+- [x] 11. Reviewers are passed nothing from the store or the case lists → verify: dispatch text test
+  - Done. The staff reviewer also keeps `*.cases.md` out of the diffs it runs: the file is part of the branch, so a plain diff would have shown it.
+
+Wave 4:
+- [x] 12. README, CHANGELOG and decision entries match what was built; full suite; blind staff review → verify: suite green with no new failure against the baseline; findings fixed or put to the owner
+  - Done. Suite: 1,933 pass, 0 fail (1,004 before the build; 14 more are skipped where there is no terminal). `claude plugin validate` passes. Three decision entries.
+  - Three blind review rounds, none given the store or the case lists. Round 1: 1 blocker (the removed-guard check also stopped branches that never had the test) and 10 should-fix. Round 2: 0 blockers, 5 should-fix. Round 3: 0 blockers, 2 should-fix, "safe to commit". All fixed test-first, as step 12 cases. That is well over the target of one real problem at first review; this build's case lists were written by the session without the blind case hunt.
+  - Left as limits, in the README: a reviewer's search of the whole repository can still show case-list lines; a renamed and heavily rewritten test file counts every line; tests inside source files are not seen as tests.

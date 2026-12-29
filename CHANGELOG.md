@@ -6,6 +6,45 @@ release first.
 
 ## [Unreleased]
 
+### Added
+
+- `facts`, a knowledge base for each project: one small file per confirmed
+  pitfall or behaviour in `.se/knowledge/`, a git-ignored folder in the main
+  checkout that every worktree shares. Verbs: `about`, `list`, `add`,
+  `confirm`, `close`, `reopen`, `guard`, `check`. `check` fails only for a
+  guarding test the branch itself removed. No item without evidence;
+  agents only propose; a closed item stays on file.
+- A hook shows an agent what is on record for a file the first time it reads
+  or edits it, with the edit tools or a shell command that names the file,
+  once per file. Nothing is added to session start.
+- `se cases`: exits 1 when a case in `docs/plan/<branch>.cases.md` is not
+  named on a line the branch added to a test file, and 2 on a case line it
+  cannot read.
+- Case lists. A plan gets a cases file beside it: a short list per step of
+  the bad inputs, unusual states, failures and environments that must hold.
+  A builder writes a failing test for each before the code.
+- The `peer` agent, on Fable. `/se:pr` stops a branch that removes the test
+  guarding a confirmed behaviour, and the peer rules, with cited facts,
+  whether the removal makes sense. If another test still guards the
+  behaviour, only its guard is replaced.
+- The inquisitor has a cases mode: a blind hunt for the cases a plan's steps
+  must hold under.
+
+### Changed
+
+- `/se:plan` is "discuss first, write once": objective, homework, a short
+  grill round as a fixed step, findings and the plan in chat, then one write
+  when the discussion is concluded and one page when the plan is ready for
+  approval. It used to make a page as soon as it had a plan to show.
+- Principle 4 gains one line: "Discuss first; write docs once concluded."
+- `/se:pr` runs `se cases` and `facts check` before a pull request, and
+  offers what the review found as pitfalls for the owner to confirm.
+- Reviewers are told to leave the knowledge base and the case lists
+  unopened, and a hook refuses them the read, so a review is not steered
+  for or against the work.
+- The explainer agent says when a page is right: for something nearly
+  decided or made to be looked at, not for a point still under discussion.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added
