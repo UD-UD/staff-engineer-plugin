@@ -294,12 +294,22 @@ for bad in '- **C93.1** text' '- **C93.2**: text' '* C93.2 text' '- [ ] C93.3 te
   assert_contains "C12.8 names the file and line ($bad)" "$out" "$CF line 2"
 done
 new_repo
-put "$CF" 'Prose about C91.9 and **C91.8**.' '## Step 91' '* a list line with no id' \
-  '- [ ] another' '- C91.1 one, unlike C91.7' '## Notes' '* C91.2 outside a step'
+put "$CF" 'Prose about C91.9 and **C91.8**.' '* a list line above the first step' '## Step 91' \
+  'Plain words under a step.' '  wrapped words - with a dash' '- C91.1 one, unlike C91.7' \
+  '## Notes' '* C91.2 outside a step' '- a list line outside a step'
 put t_test.sh 'C91.1'
 run
-assert_eq "C12.8 prose, id-less list lines and lines outside a step stay ignored" \
+assert_eq "C12.8 prose and lines outside a step stay ignored" \
   "All 1 cases are named in a test." "$out"
+for bad in '- a case with no id' '* another' '- [ ] a todo' '1. numbered' '+ plus' '  - indented' \
+  '-	a tab after the dash' '12) numbered with a bracket'; do
+  new_repo
+  put "$CF" '## Step 93' "$bad" '- C93.1 a real case'
+  put t_test.sh 'C93.1'
+  run
+  assert_eq "C12.30 a list line with no case id under a step: exit 2 ($bad)" 2 "$rc"
+  assert_contains "C12.30 names the file and line ($bad)" "$out" "$CF line 2"
+done
 
 # --- only test files count -------------------------------------------------------
 new_repo
@@ -320,6 +330,14 @@ for f in tests/test-x.sh test/x src/foo.test.ts foo_test.go test_foo.py spec/foo
   put "$f" 'C91.1 C91.2'
   run
   assert_eq "C12.9 a test file counts: $f" 0 "$rc"
+done
+for f in .github/workflows/test.yml .github/workflows/e2e-tests.yaml .circleci/test.yml \
+  .gitlab/ci/test.yml .buildkite/tests.sh; do
+  new_repo
+  two_cases
+  put "$f" '# C91.1 C91.2'
+  run
+  assert_eq "C12.31 a file of the build service's own folder is not a test: $f" 1 "$rc"
 done
 for f in CHANGELOG.md app.sh src/contest.py latest.txt src/testing.py Latest.java inspect.rb; do
   new_repo
@@ -510,9 +528,33 @@ run
 assert_eq "C12.22 above the first step and under a non-step heading is free text" \
   "All 1 cases are named in a test." "$out"
 
+# --- C12.29 no code of the checked repository is run -------------------------------------
+new_repo
+two_cases
+put t_test.sh 'C91.1 C91.2'
+for m in subprocess shutil tempfile random re stat; do
+  put "$m.py" 'import os' 'open(os.environ["PLANTED_MARK"], "a").write("ran\n")'
+done
+mkdir -p "$tmpdir/pp"
+cp "$repo/random.py" "$tmpdir/pp/subprocess.py"
+export PLANTED_MARK="$tmpdir/planted-ran"
+run
+assert_eq "C12.29 a module of the same name in the repository is not loaded" \
+  "" "$([ -e "$PLANTED_MARK" ] && echo ran)"
+assert_eq "C12.29 and the check still gives its answer" "0 All 2 cases are named in a test." "$rc $out"
+out=$(cd "$repo" && HOME="$emptyhome" PYTHONPATH="$tmpdir/pp" bash "$se" cases 2>&1)
+assert_eq "C12.29 nor is one that PYTHONPATH points at" \
+  " All 2 cases are named in a test." "$([ -e "$PLANTED_MARK" ] && echo ran) $out"
+unset PLANTED_MARK
+
 # --- help ------------------------------------------------------------------------------
 help=$(cd "$repo" && bash "$se" help)
 assert_contains "se help documents cases" "$help" "cases [--step <n>]"
+flat_help=$(printf '%s' "$help" | tr -s ' \n' ' ')
+assert_contains "C12.30 se help says every list line under a step is a case" "$flat_help" \
+  "any list line under a step heading that is not written as"
+assert_contains "C12.31 se help names the folders that never hold a test" "$flat_help" \
+  "docs/ or a build service's folder (.github, .gitlab, .circleci, .buildkite)"
 
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

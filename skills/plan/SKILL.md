@@ -258,7 +258,7 @@ Once approved, in projects using the standard layout:
   reviewers must not be steered. It has a `## What already exists` section
   (one line per confirmed behaviour: its id, kept / changed / removed, and the
   claim) and then one `## Step <n>` section per TODO item with lines
-  `- C<n>.<m> <text>`. A case is specific to its step: a bad input, an unusual
+  `- C<n>.<m> <text>` and no other list lines. A case is specific to its step: a bad input, an unusual
   state, a failure, a different environment; one line; no filler. The cases
   come from three sources:
   - (a) confirmed pitfalls from `facts about` for that step's paths;

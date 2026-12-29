@@ -61,12 +61,14 @@
 #                     test, tests, spec, specs, e2e or __tests__ as a whole part
 #                     of its path (between / . _ -, any case), or a name ending
 #                     Test.<ext>, Tests.<ext> or Spec.<ext>. Committed or not,
-#                     untracked too; never ignored files or docs/. Lists the
+#                     untracked too; never ignored files, nor one under
+#                     docs/ or a build service's folder (.github, .gitlab,
+#                     .circleci, .buildkite). Lists the
 #                     ids that are not and exits 1, also when there is no base
 #                     branch to compare with; exit 2 for a malformed cases file,
-#                     which includes any line under a step heading that has a
-#                     case id (any case) and is not written as
-#                     `- C<n>.<m> <text>`.
+#                     which includes any list line under a step heading that
+#                     is not written as `- C<n>.<m> <text>`, and any other
+#                     line there that has a case id (any case).
 #   decisions [--all] [<words>]
 #                     past decisions, newest first, 20 at a time: from
 #                     docs/decisions/ (one file each) and from a single
@@ -1724,7 +1726,8 @@ cmd_cases() { # [--step <n>]
     echo "No cases file for $branch (docs/plan/$(printf '%s' "$branch" | sed 's/[^A-Za-z0-9._-]/-/g').cases.md)."
     return 0
   fi
-  python3 - "$root" "$baseref" "$file" "$step" <<'PY'
+  # -I: no module is loaded from the current folder or from PYTHONPATH
+  python3 -I - "$root" "$baseref" "$file" "$step" <<'PY'
 import os, re, shutil, stat, subprocess, sys, tempfile
 
 root, baseref, path, step = sys.argv[1:5]
@@ -1768,9 +1771,11 @@ for number, line in enumerate(read(path).lstrip("\ufeff").split("\n"), 1):
     case = re.match(r"-\s+(C([0-9]+)\.[0-9]+)(?!\w|\.\w)(.*)$", line)
     if not case:
         # A case written another way must not be skipped without a word, so
-        # under a step heading an id may stand on a case line only.
-        if current is not None and re.search(
-                r"(?<![A-Za-z0-9])[Cc][0-9]+\.[0-9]+(?![A-Za-z0-9])", line):
+        # under a step heading an id may stand on a case line only, and every
+        # list line is a case.
+        if current is not None and (
+                re.match(r"([-*+]|[0-9]+[.)])\s", line) or re.search(
+                    r"(?<![A-Za-z0-9])[Cc][0-9]+\.[0-9]+(?![A-Za-z0-9])", line)):
             stop("%s line %d: write a case as `- C<n>.<m> text`" % (rel, number), 2)
         continue
     ident, of_step, text = case.group(1), plain(case.group(2)), case.group(3).strip()
@@ -1815,8 +1820,12 @@ def is_test(name):
                 or re.search(r"(Test|Tests|Spec)\.[^./]+$", name))
 
 
+NOT_TESTS = (b"docs", b".github", b".gitlab", b".circleci", b".buildkite")
+
+
 def is_candidate(name):
-    if name.startswith(b"docs/") or not is_test(name.decode("utf-8", "replace")):
+    # docs, and a build service's own folder: it runs the tests, it holds none
+    if (b"/" in name and name.split(b"/", 1)[0] in NOT_TESTS) or not is_test(name.decode("utf-8", "replace")):
         return False
     try:  # plain files only: git holds a link, not the file behind it
         return stat.S_ISREG(os.lstat(os.path.join(os.fsencode(root), name)).st_mode)
