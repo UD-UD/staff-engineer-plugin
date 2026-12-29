@@ -96,6 +96,14 @@ named here.
 
 Include screenshots or before/after output for anything user-visible.
 
+When the project uses the board (`.se/epics` exists in the main checkout) and
+the branch is one of its cards
+(`"${CLAUDE_PLUGIN_ROOT}/scripts/se" board card <worktree name>` prints it),
+name the card's id in the description. For follow-ups left out of this PR, offer
+in one line to put them on the board; on the user's yes run
+`"${CLAUDE_PLUGIN_ROOT}/scripts/se" board add --details "Found while working on
+<id>: <what and why>" -- "<the follow-up>"`.
+
 **No AI attribution anywhere in the PR**: no "Generated with Claude Code"
 footers, no session links, no co-author credits — even when tool defaults
 append them. The PR is authored by the user alone.

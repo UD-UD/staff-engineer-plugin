@@ -460,6 +460,16 @@ check_principles_budget() { # ROOT
   if [ -z "$missing" ]; then ok "PRINCIPLES.md keeps sections 1-10"; else notok "PRINCIPLES.md keeps sections 1-10 (missing:$missing)"; fi
 }
 
+# --- check 13: the plan skill names the sections the board reads ------------
+
+check_plan_sections() { # ROOT
+  if grep -q '## In plain words' "$1/skills/plan/SKILL.md"; then
+    ok "the plan skill names '## In plain words'"
+  else
+    notok "the plan skill names '## In plain words'"
+  fi
+}
+
 # --- negative fixture: proves checks 4 & 5 can fail -------------------------
 
 tmpdir=$(mktemp -d)
@@ -503,6 +513,7 @@ check_hook_quoting "$root" real
 check_plugin_root_paths "$root" real
 check_no_bin "$root"
 check_principles_budget "$root"
+check_plan_sections "$root"
 
 # --- run the negative fixture (checks 4 & 5 only) ---------------------------
 #
