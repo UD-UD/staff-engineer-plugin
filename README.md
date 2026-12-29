@@ -6,7 +6,7 @@
 
 ![version](https://img.shields.io/badge/version-0.6.0-1D6FA5)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-plugin-1C2733)
-![skills](https://img.shields.io/badge/skills-13-8CC8F0)
+![skills](https://img.shields.io/badge/skills-14-8CC8F0)
 ![agents](https://img.shields.io/badge/agents-4-A78BD4)
 ![zero LLM CLI](https://img.shields.io/badge/se%20CLI-zero%20LLM-2C7A52)
 [![tests](https://img.shields.io/github/actions/workflow/status/UD-UD/staff-engineer-plugin/test.yml?branch=main&label=tests)](https://github.com/UD-UD/staff-engineer-plugin/actions/workflows/test.yml)
@@ -249,6 +249,99 @@ one document and an agent opens only what it needs:
   Every entry is read back and compared before the old file becomes a
   pointer. An entry replaced by a later one is marked, never deleted.
 
+### The project board
+
+`se` shows worktrees. `se board` shows the work: every epic and its tasks in
+six columns.
+
+```text
+se board · fancy-chat · 3 epic(s) · 5 task(s)
+
+IDEA (1)
+  ship                                 promote a merged change through each environment
+
+PRIORITISED (1)
+  environments / env-scan              plan started. Not ready: no test plan, 2 steps without verify
+
+ENGINEERING READY (1)
+  environments / agent-slices          7 steps, test plan, files listed
+
+IN PROGRESS (1)
+  release / checks-and-prompts         3 of 6 steps done
+
+IN REVIEW (1)
+  release / cleanup-in-one-go          pull request 21
+
+DONE (1)
+  release / teardown-gate
+  and 8 earlier finished plans
+```
+
+You write an idea down and say when it is prioritised. Everything after that
+is worked out, and nobody sets a status.
+
+```bash
+se board add "Teach se what dev, test and staging are"   # a new idea
+se board prioritise teach-se-what-dev-test-and            # Idea -> Prioritised
+se board deprioritise teach-se-what-dev-test-and          # and back
+```
+
+An idea is an epic file, `.se/epics/<name>.md` in the main checkout (git
+ignores the folder): a title, a paragraph of intent and, once you break it
+down, a task list. Prioritising adds one `Prioritised:` line to that file.
+
+```markdown
+# Environments
+
+Teach se what dev, test and staging are in each project.
+
+## Tasks
+- env-scan: read the pipelines of this repo
+- agent-slices: give each agent the part it needs
+```
+
+A task is one worktree with the same name. The script checks these rules
+from the top and the first that fits wins:
+
+| Column | A card lands here when |
+|---|---|
+| Done | its finished plan is filed on the base branch, its branch is merged, or its pull request is merged on GitHub |
+| In review | it has an open pull request (without `gh`: the branch is pushed and every plan step is ticked) |
+| In progress | its branch or worktree changes a file that is not a test, a plan or a decision record |
+| Engineering ready | its plan has a filled `## Test plan`, a filled `## Files`, and `verify:` on every step |
+| Prioritised | an epic lists it and nothing above fits (a plan that is not ready says what is missing), or you prioritised an idea that has no task list yet |
+| Idea | the epic has no task list and you have not prioritised it |
+
+Engineering ready only reports. Nothing stops a builder from starting early.
+
+**One board for everything.** Any repository where `se` runs is added to
+`~/.se/projects`, so `se board --all` prints every project on the machine and
+`se board open` shows them on one local page:
+
+- One server ever runs. It holds one port (7373, or `SE_BOARD_PORT`), and a
+  second one cannot start.
+- `se board open` opens a tab in your default browser only when none is open.
+  Otherwise it says the board is already open and prints the address. Run it
+  from five sessions and you still have one tab.
+- Nothing opens by itself. Claude opens the board only when you ask
+  (`/se:board`).
+- On the page you can add an idea (the plus in the Idea column opens a box
+  for its title and details), and drag an idea between Idea and
+  Prioritised (or use the button on its card). Nothing else can be changed
+  there: the other four columns follow the work.
+- The page never leaves your machine, and its server takes a change only from
+  its own page.
+
+`se board stop` ends the server, and `se board forget <name>` takes a project
+off the board.
+
+**Other machines and cloud sessions.** `.se/` is a plain ignored folder until
+you run `se board sync` in a project. That saves the folder to a `se-board`
+branch of the project's repository and pushes it; a cloud session or another
+machine runs the same command and gets the same epics. It never forces a
+push. If two machines changed the same line it stops, keeps yours and pushes
+nothing. The branch shows in the repository's branch list.
+
 ### The guardrails in action
 
 <details>
@@ -345,9 +438,10 @@ update only when the version changes.
 | `/se:commit` | Atomic conventional commits; secret/debug-tag scan; no attribution, no bypasses |
 | `/se:pr` | Self-reviewed PR with why-focused description and risk callouts |
 | `/se:status` | Runs `se` and helps act on its anomalies |
+| `/se:board` | The project board: writes down an idea as an epic, breaks an epic into tasks, and opens or reads the one board when you ask, never by itself |
 | `/se:handoff` | Leaving your desk: writes the plan's Handoff note, commits open work you have seen, runs `se handoff` to push and print the cloud route; in the cloud, hands back the same way |
 | `/se:retro` | User-invoked look-back at the session/branch; classifies each finding as mechanical (a guard rule, `se` verb, or test) or judgement (a principle or skill edit) |
-| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name> [<name> …]` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal of one or several worktrees — no pull needed first, with a checked backup of the files `worktree.json` lists under `backup`); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed and plan drafts waiting to be built; `se deliverables` checks that the files a plan promises are committed; `se decisions` finds past decisions, checks new ones and splits an old single-file log; `se handoff` / `se pickup` push a branch to a cloud session and fast-forward its work back, refusing anything unsafe; `se codex` reports whether the Codex CLI is installed and logged in — all zero LLM tokens |
+| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name> [<name> …]` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal of one or several worktrees — no pull needed first, with a checked backup of the files `worktree.json` lists under `backup`); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed and plan drafts waiting to be built; `se deliverables` checks that the files a plan promises are committed; `se decisions` finds past decisions, checks new ones and splits an old single-file log; `se handoff` / `se pickup` push a branch to a cloud session and fast-forward its work back, refusing anything unsafe; `se codex` reports whether the Codex CLI is installed and logged in; `se board` shows epics and tasks in six computed columns, for one project, for all (`--all`), or on one local page (`open`) — all zero LLM tokens |
 
 **Optional Codex second opinion.** When the Codex CLI is installed and
 logged in (`se codex` says `ready`), `/se:plan`, `/se:pr`, `/se:review` and
@@ -415,8 +509,9 @@ staff-engineer-plugin/
 ├── .claude-plugin/          # plugin.json + marketplace.json
 ├── PRINCIPLES.md            # always-on principles (SessionStart hook cats this)
 ├── PRINCIPLES-SUBAGENT.md   # digest injected into every delegated agent
-├── scripts/se               # workflow CLI: status · env · baseline · teardown · debt · context · plans · deliverables · decisions · handoff · pickup · codex
-├── skills/                  # setup · worktree · grill · plan · check-sins · review · test · debug · commit · pr · status · handoff · retro
+├── scripts/se               # workflow CLI: status · env · baseline · teardown · debt · context · plans · deliverables · decisions · handoff · pickup · codex · board
+├── skills/                  # setup · worktree · grill · plan · check-sins · review · test · debug · commit · pr · status · board · handoff · retro
+├── board/                   # the one local board page: server.py (standard-library Python) · index.html · app.js · style.css
 ├── agents/                  # builder (sonnet) · staff-reviewer · inquisitor · explainer (sonnet)
 ├── hooks/                   # SessionStart + SubagentStart injections, se-on-path.sh, PreToolUse → git-guard.sh · confirm-guard.sh · scratchpad-guard.sh
 ├── tests/                   # 283-assertion suite for the guards, the manifest, and every se verb
@@ -471,6 +566,16 @@ First draft, evolving fast. Honest edges:
 - `se teardown` and the board's merged detection need a real merge commit —
   a squashed or fast-forwarded branch reads as unmerged and is refused; use
   manual `git worktree remove` + `git branch -d` for those.
+- The board page: right after the machine wakes from sleep the page takes a
+  few seconds to reconnect, and `se board open` in that gap opens a second
+  tab. A server left running across a plugin update is replaced on the
+  next `se board open`; until then it shows the old version's rules. The
+  page shows each read for up to a minute, so a change made elsewhere (a
+  commit, a pull request) takes that long to appear; an idea added or moved
+  on the page shows at once.
+- The board's "test file" rule knows common names only (`tests/`, `test/`,
+  `__tests__/`, `*.test.*`, `*.spec.*`, `test_*`, `*_test.*`); a project
+  that names tests differently shows a task as In progress too early.
 - Builder file-scope discipline is instruction-enforced, not mechanical.
 - So are the stage gates (principle 4): a hook can't tell approval from
   silence, so they live in the principles and skills, not in a script.

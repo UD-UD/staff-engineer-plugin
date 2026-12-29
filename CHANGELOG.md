@@ -6,6 +6,43 @@ release first.
 
 ## [Unreleased]
 
+### Added
+
+- Project board: `se board` shows a project's epics and tasks in six columns
+  (Idea, Prioritised, Engineering ready, In progress, In review, Done). An
+  epic is a small file, `.se/epics/<name>.md` in the main checkout, and each
+  card's column is worked out from the task's plan, branch and pull request.
+  Worktrees no epic lists show under "No epic".
+- `se board add <text>` writes an idea down as a new epic file
+  (`--details <text>` adds a paragraph under its title).
+  `se board prioritise <name>` moves an idea to Prioritised and
+  `se board deprioritise <name>` moves it back: one `Prioritised:` line in
+  the epic file, the only status the board stores.
+- One board for every project: any repository where `se` runs is listed in
+  `~/.se/projects`. `se board --all` prints them all, and
+  `se board forget <name>` takes one off.
+- One board page: `se board open` shows every project on a local page. It can
+  be run from any session any number of times: one server ever runs, and a
+  browser tab opens only when none is open. `se board stop` ends the server.
+  Nothing opens by itself. On the page you can add an idea (title and
+  details, from the plus in the Idea column) and drag an idea
+  between Idea and Prioritised; the other columns follow the work.
+- `se board sync` saves a project's `.se/` folder to a `se-board` branch of
+  its repository, so cloud sessions and other machines see the same epics.
+  It never forces a push, and when two machines changed the same line it
+  stops with nothing lost. Until it is run in a project, nothing leaves the
+  machine.
+- `/se:board`: write down an idea, break an epic into tasks, and open or
+  read the board when asked.
+
+### Changed
+
+- `/se:plan` saves plans with a `## Files` section (each file and why) and a
+  `## Test plan` section. The board reads both to tell whether a task is
+  ready for a builder.
+- The status view prints one line pointing at `se board` when the project
+  has epics.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added
