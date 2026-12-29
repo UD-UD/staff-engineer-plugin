@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Board</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Board</h1>
+  <p id="read-at"></p>
+</header>
+<p id="notice" role="status" hidden></p>
+<nav id="chips" aria-label="Projects"></nav>
+<p id="empty" hidden>No projects yet. Run se inside a repository to add it.</p>
+<main id="board" hidden>
+  <section data-column="idea"><h2>Idea <span class="count"></span><button id="add-open" type="button" aria-label="Add an idea" title="Add an idea" hidden>+</button></h2><div class="cards"></div></section>
+  <section data-column="prioritised"><h2>Prioritised <span class="count"></span></h2><div class="cards"></div></section>
+  <section data-column="ready"><h2>Engineering ready <span class="count"></span></h2><div class="cards"></div></section>
+  <section data-column="progress"><h2>In progress <span class="count"></span></h2><div class="cards"></div></section>
+  <section data-column="review"><h2>In review <span class="count"></span></h2><div class="cards"></div></section>
+  <section data-column="done"><h2>Done <span class="count"></span></h2><div class="cards"></div></section>
+</main>
+<footer id="rest"></footer>
+<dialog id="add" aria-labelledby="add-heading">
+  <form id="add-form">
+    <p id="add-heading">New idea</p>
+    <label for="idea">Idea</label>
+    <input id="idea" type="text" maxlength="200" autocomplete="off" required>
+    <label for="idea-details">Details <span class="optional">optional</span></label>
+    <textarea id="idea-details" rows="10" maxlength="2000"></textarea>
+    <label for="idea-project" id="idea-project-label">Project</label>
+    <select id="idea-project"></select>
+    <p id="add-error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" id="add-cancel">Cancel</button>
+      <button type="submit" id="add-save">Add idea</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

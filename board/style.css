@@ -1,0 +1,193 @@
+:root {
+  color-scheme: light dark;
+  --bg: #eef1ee;
+  --panel: #e5ebe6;
+  --surface: #fbfcfa;
+  --line: #d6ded8;
+  --text: #2c3531;
+  --quiet: #56635d;
+  --accent: #3d7068;
+  --on-accent: #ffffff;
+  --shadow: 0 1px 2px rgba(44, 53, 49, 0.06), 0 4px 14px rgba(44, 53, 49, 0.05);
+  --idea: #a99bc9;
+  --prioritised: #8aa9c9;
+  --ready: #74b3a3;
+  --progress: #d6ae62;
+  --review: #d69882;
+  --done: #94bb83;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1a1f1d;
+    --panel: #202624;
+    --surface: #29302d;
+    --line: #37413c;
+    --text: #dfe6e1;
+    --quiet: #9fada6;
+    --accent: #8fc4b7;
+    --on-accent: #12201c;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  padding: 28px 32px 40px;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 13px; font-weight: 600; letter-spacing: 0.02em; }
+p { margin: 0; }
+
+#read-at, .note, .older, .group, .tag, .count, #rest { color: var(--quiet); }
+#read-at, .note, .older, #rest { font-size: 13px; }
+
+#notice {
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+/* The plus in the Idea column, and the dialog it opens. */
+#add-open {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--accent);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+#add-open:hover { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+
+#add {
+  width: min(640px, calc(100vw - 32px));
+  padding: 28px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.22);
+}
+#add::backdrop { background: rgba(26, 31, 29, 0.45); }
+#add form { display: flex; flex-direction: column; gap: 6px; }
+#add-heading { margin-bottom: 10px; font-size: 18px; font-weight: 600; }
+#add label { margin-top: 10px; color: var(--quiet); font-size: 13px; }
+#add .optional { font-size: 12px; }
+#add input, #add textarea, #add select, #add .actions button {
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+#add textarea { min-height: 220px; resize: vertical; }
+#add-error { margin-top: 10px; padding: 8px 12px; border-radius: 10px; background: var(--panel); }
+#add .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+#add .actions button { padding: 8px 16px; cursor: pointer; }
+#add .actions #add-save { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+#add-save:disabled { opacity: 0.6; cursor: default; }
+
+#chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 20px 0; }
+
+.chip {
+  padding: 5px 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.chip:hover { border-color: var(--accent); }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.chip[aria-pressed="true"] .count { color: var(--on-accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+#board {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 14px;
+  min-height: 55vh;
+}
+
+@media (max-width: 1100px) {
+  #board {
+    grid-template-columns: repeat(6, minmax(220px, 1fr));
+    overflow-x: auto;
+    padding-bottom: 8px;
+  }
+}
+
+section { min-width: 0; padding: 14px 12px 12px; border-radius: 14px; background: var(--panel); }
+
+/* One calm colour per column, so the eye finds a stage without reading. */
+h2::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+[data-column="idea"] h2::before { background: var(--idea); }
+[data-column="prioritised"] h2::before { background: var(--prioritised); }
+[data-column="ready"] h2::before { background: var(--ready); }
+[data-column="progress"] h2::before { background: var(--progress); }
+[data-column="review"] h2::before { background: var(--review); }
+[data-column="done"] h2::before { background: var(--done); }
+
+h2 .count {
+  margin-left: auto;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: normal;
+  letter-spacing: 0;
+}
+.cards { display: flex; flex-direction: column; gap: 8px; }
+.group { margin-top: 8px; font-size: 12px; font-weight: 600; letter-spacing: 0.02em; }
+.group:first-child { margin-top: 0; }
+.older { padding: 2px 4px; }
+
+.card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+/* Only an idea is moved by hand, and only between the first two columns. */
+.movable { cursor: grab; }
+.movable:active { cursor: grabbing; }
+.move {
+  margin-top: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.move:hover { text-decoration: underline; }
+section.drop { outline: 2px dashed var(--accent); outline-offset: -2px; }
+.title { font-weight: 500; }
+.note { margin-top: 2px; }
+.tag { padding: 1px 7px; border-radius: 999px; background: var(--panel); font-size: 12px; font-weight: normal; white-space: nowrap; }
+
+#empty { margin: 96px 0; text-align: center; }
+#rest { margin-top: 20px; }
