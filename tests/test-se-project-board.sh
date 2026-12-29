@@ -56,7 +56,7 @@ chmod +x "$fakebin/gh"
 # The same machine with no gh at all.
 essbin="$tmpdir/essbin"
 mkdir -p "$essbin"
-for tool in bash sh env git sed cat grep awk date stat tr head tail basename dirname mkdir wc sort; do
+for tool in bash sh env git sed cat grep awk date stat tr head tail basename dirname mkdir rmdir wc sort cut mv sleep; do
   tp=$(command -v "$tool" 2>/dev/null) && [ -x "$tp" ] && ln -sf "$tp" "$essbin/$tool"
 done
 
@@ -74,8 +74,14 @@ new_repo() { # dir
 board() { # dir [args] -> output of se board, with the fake gh
   local d=$1
   shift
-  (cd "$d" && HOME="$emptyhome" PATH="$fakebin:$PATH" SE_COLOR=never "$se" board "$@" 2>&1)
+  (cd "$d" && HOME="$emptyhome" PATH="$fakebin:$PATH" SE_COLOR=never "$se" board "$@" 2>&1) | no_ids
+  return "${PIPESTATUS[0]}"
 }
+
+# The text view puts each card's id in a column of its own in front of the row.
+# The checks here are about columns and notes, so they read the rows without it;
+# tests/test-se-board-cards.sh checks the ids.
+no_ids() { sed -E 's/^  [A-Z][A-Z0-9]*-[0-9]+  /  /'; }
 
 section() { # output heading -> the lines under that heading
   printf '%s\n' "$1" | awk -v h="$2 (" 'index($0, h) == 1 { on = 1; next } /^[A-Z]/ { on = 0 } on && NF'
@@ -319,9 +325,12 @@ add_wt "$small" worktree-stray stray
 
 t=$'\t'
 want="META${t}small${t}${small}${t}2${t}1
-CARD${t}idea${t}a${t}${t}dream big
-CARD${t}prioritised${t}b${t}one${t}first thing
-CARD${t}prioritised${t}${t}stray${t}
+CARD${t}idea${t}a${t}${t}dream big${t}S-001${t}hand
+NEXT${t}S-001${t}wait${t}nothing until it is prioritised
+CARD${t}prioritised${t}b${t}one${t}first thing${t}S-003${t}work
+NEXT${t}S-003${t}plan${t}start its worktree and plan it
+CARD${t}prioritised${t}${t}stray${t}${t}S-004${t}work
+NEXT${t}S-004${t}plan${t}plan it
 OLDER${t}1"
 assert_eq "--records prints exactly these lines" "$want" "$(board "$small" --records)"
 assert_contains "one older plan is singular" "$(board "$small")" "and 1 earlier finished plan"
@@ -352,7 +361,8 @@ assert_eq "unknown argument: one line" "se board: unknown argument '--nope' (try
 run_se() { # se-home dir [args] -> se, stdout and stderr together
   local h=$1 d=$2
   shift 2
-  (cd "$d" && SE_HOME="$h" HOME="$emptyhome" PATH="$fakebin:$PATH" SE_COLOR=never SE_NO_PROMPT=1 "$se" "$@" 2>&1)
+  (cd "$d" && SE_HOME="$h" HOME="$emptyhome" PATH="$fakebin:$PATH" SE_COLOR=never SE_NO_PROMPT=1 "$se" "$@" 2>&1) | no_ids
+  return "${PIPESTATUS[0]}"
 }
 listed() { cat "$1/projects" 2>/dev/null; } # se-home -> the common file
 
@@ -429,9 +439,12 @@ assert_eq "--all works outside a repository" 0 "$rc"
 assert_eq "--all prints exactly this" "$want" "$out"
 
 want="META${t}alpha${t}${alpha}${t}2${t}1
-CARD${t}idea${t}a${t}${t}dream
-CARD${t}prioritised${t}b${t}one${t}first thing
-CARD${t}prioritised${t}${t}stray${t}
+CARD${t}idea${t}a${t}${t}dream${t}A-001${t}hand
+NEXT${t}A-001${t}wait${t}nothing until it is prioritised
+CARD${t}prioritised${t}b${t}one${t}first thing${t}A-003${t}work
+NEXT${t}A-003${t}plan${t}start its worktree and plan it
+CARD${t}prioritised${t}${t}stray${t}${t}A-004${t}work
+NEXT${t}A-004${t}plan${t}plan it
 OLDER${t}1
 META${t}beta${t}${beta}${t}0${t}0"
 assert_eq "--all --records: every project in file order" "$want" "$(run_se "$h" "$plain" board --all --records)"
@@ -600,7 +613,8 @@ assert_eq "add says the name it gave" "added idea: $name (.se/epics/$name.md)" "
 assert_eq "the file holds the idea as its title" "# $text" "$(cat "$epic" 2>&1)"
 assert_eq "the new folder stays out of git status" "" "$(git -C "$ideas" status --porcelain)"
 assert_eq "an idea with no paragraph shows its title" "META${t}ideas${t}${ideas}${t}1${t}0
-CARD${t}idea${t}${name}${t}${t}${text}" "$(run_se "$h" "$ideas" board --records)"
+CARD${t}idea${t}${name}${t}${t}${text}${t}I-001${t}hand
+NEXT${t}I-001${t}wait${t}nothing until it is prioritised" "$(run_se "$h" "$ideas" board --records)"
 
 out=$(run_se "$h" "$ideas" board add "promote a merged change through each"); rc=$?
 assert_eq "add with a taken name exits 1" 1 "$rc"
@@ -657,7 +671,8 @@ assert_eq "the file gains one line" "# $text
 
 Prioritised: $today" "$(cat "$epic")"
 assert_eq "and the card moves to Prioritised" "META${t}ideas${t}${ideas}${t}1${t}0
-CARD${t}prioritised${t}${name}${t}${t}${text}" "$(run_se "$h" "$ideas" board --records)"
+CARD${t}prioritised${t}${name}${t}${t}${text}${t}I-001${t}hand
+NEXT${t}I-001${t}plan${t}start its worktree and plan it" "$(run_se "$h" "$ideas" board --records)"
 assert_contains "the text view shows it there" "$(section "$(run_se "$h" "$ideas" board)" "PRIORITISED")" "  $name"
 out=$(run_se "$h" "$ideas" board prioritise "$name"); rc=$?
 assert_eq "prioritise again exits 0" 0 "$rc"

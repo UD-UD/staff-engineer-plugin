@@ -108,6 +108,25 @@
 #                     review or done, worked out from its branch, plan and pull
 #                     request; worktrees no epic lists are shown apart.
 #                     --records prints one tab-separated line per card.
+#                     Every card has a short id (SE-002) kept in .se/ids and
+#                     never used again. An idea with no task list is one card,
+#                     and a worktree named after it is that card. A plan's
+#                     waves show under a card being built (SE-002.2 is wave 2).
+#   board card <id>   everything about one card: its column and why, the next
+#                     step, the command that resumes its last session, the
+#                     idea, the plan's waves, steps, files and test plan, the
+#                     decisions, architecture docs and tests its work changed,
+#                     and its pull request. A name works in place of an id.
+#   board next        the cards with a step waiting: work already started
+#                     first, then prioritised in its order.
+#   board rank <id> <place>
+#                     the order of the prioritised column, kept in .se/order:
+#                     moves a card to that place, 1 being the top. A newly
+#                     prioritised card goes to the bottom, and a task with no
+#                     place of its own stands where its epic stood.
+#   board prefix [<letters>]
+#                     the letters ids start with: the project's initials, or
+#                     the word given here, kept in .se/prefix.
 #   board add <text>
 #   board prioritise <name>
 #   board deprioritise <name>
@@ -193,25 +212,27 @@ trunc() { # string maxlen
 
 board_heading() { printf '\n%s%s (%d)%s\n' "$C_BOLD" "$1" "$2" "$C_RESET"; }
 
-board_row() { # label note
-  local label note=$2
-  if [ -z "$note" ]; then printf '  %s\n' "$(trunc "$1" 36)"; return 0; fi
+board_row() { # label note [id]
+  local label note=$2 id=${3:+$3  }
+  if [ -z "$note" ]; then printf '  %s%s\n' "$id" "$(trunc "$1" 36)"; return 0; fi
   printf -v label '%-36s' "$(trunc "$1" 36)"
-  printf '  %s %s\n' "$label" "$note"
+  printf '  %s%s %s\n' "$id" "$label" "$note"
 }
 
 # With "all" as $2 the view is one project's part of `--all`: only the columns
 # that hold something, so many projects fit on a screen.
 board_view() { # records [all]
-  local kind col epic task note column words i count older=0 sep=$'\x1f'
+  local kind col epic task note id rest column words i count older=0 sep=$'\x1f'
   local repo="" epics=0 tasks=0 all=${2:-}
-  local cols=() epic_of=() task_of=() notes=()
+  local cols=() epic_of=() task_of=() notes=() ids=()
+  local wave_card=() wave_n=() wave_done=() wave_all=() wave_title=()
   # Tabs are IFS white space, so `read` would swallow an empty field: split on a
   # separator that is not.
-  while IFS=$sep read -r kind col epic task note; do
+  while IFS=$sep read -r kind col epic task note id rest; do
     case "$kind" in
       META) repo=$col epics=$task tasks=$note ;;
-      CARD) cols+=("$col") epic_of+=("$epic") task_of+=("$task") notes+=("$note") ;;
+      CARD) cols+=("$col") epic_of+=("$epic") task_of+=("$task") notes+=("$note") ids+=("$id") ;;
+      WAVE) wave_card+=("$col") wave_n+=("$epic") wave_done+=("$task") wave_all+=("$note") wave_title+=("$id") ;;
       OLDER) older=$col ;;
     esac
   done <<< "${1//$'\t'/$sep}"
@@ -234,7 +255,8 @@ board_view() { # records [all]
     board_heading "${column#*:}" "$count"
     for ((i = 0; i < ${#cols[@]}; i++)); do
       [ "${cols[$i]}" = "${column%%:*}" ] && [ -n "${epic_of[$i]}" ] || continue
-      board_row "${epic_of[$i]}${task_of[$i]:+ / ${task_of[$i]}}" "${notes[$i]}"
+      board_row "${epic_of[$i]}${task_of[$i]:+ / ${task_of[$i]}}" "${notes[$i]}" "${ids[$i]}"
+      [ "${column%%:*}" != "progress" ] || board_waves_under "${ids[$i]}"
     done
     if [ "${column%%:*}" = "done" ] && [ "$older" -gt 0 ]; then
       words="plans"
@@ -255,8 +277,28 @@ board_view() { # records [all]
       review) words="in review" ;;
       *) words=${cols[$i]} ;;
     esac
-    board_row "${task_of[$i]}" "$words${notes[$i]:+, ${notes[$i]}}"
+    board_row "${task_of[$i]}" "$words${notes[$i]:+, ${notes[$i]}}" "${ids[$i]}"
+    [ "${cols[$i]}" != "progress" ] || board_waves_under "${ids[$i]}"
   done
+}
+
+# A plan's waves are sub-cards of the card being built. Reads board_view's lists.
+board_waves_under() { # card id
+  local w
+  [ -n "$1" ] || return 0
+  for ((w = 0; w < ${#wave_card[@]}; w++)); do
+    [ "${wave_card[$w]}" = "$1" ] || continue
+    printf '      %s.%s  wave %s  %s  %s of %s%s\n' "$1" "${wave_n[$w]}" "${wave_n[$w]}" \
+      "$(board_wave_state "${wave_done[$w]}" "${wave_all[$w]}")" "${wave_done[$w]}" "${wave_all[$w]}" \
+      "${wave_title[$w]:+  ${wave_title[$w]}}"
+  done
+}
+
+board_wave_state() { # ticked total -> done / in progress / waiting
+  if [ "$1" = "$2" ]; then printf 'done'
+  elif [ "$1" != 0 ]; then printf 'in progress'
+  else printf 'waiting'
+  fi
 }
 
 # --- the common file: every repository se has run in --------------------------
@@ -1257,6 +1299,47 @@ resume_launch() {
   fi
 }
 
+# Fills sess_id, sess_when, sess_title, sess_owner and sess_home: every recent
+# session of every checkout, for the status view and the board's cards alike.
+gather_sessions() {
+  local i d f t
+  SESS_READ=8
+  sess_id=() sess_when=() sess_title=() sess_owner=() sess_home=()
+  for ((i = 0; i < ${#paths[@]}; i++)); do
+    d=$(session_dir "${paths[$i]}")
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      t=$(grep -m1 -o '"aiTitle":"[^"]*"' "$d/$f" 2>/dev/null | sed 's/"aiTitle":"//; s/"$//')
+      [ -n "$t" ] || t="(untitled)"
+      sess_id+=("${f%.jsonl}")
+      sess_when+=("$(mtime_epoch "$d/$f")")
+      sess_title+=("$t")
+      sess_owner+=("$i")
+      sess_home+=("$(checkout_of "$(session_worktree "$d/$f")" "$i")")
+    done < <(/bin/ls -t "$d" 2>/dev/null | grep '\.jsonl$' | head -"$SESS_READ")
+  done
+}
+
+# The board card a branch's worktree is, as "SE-002 · epic / task", or nothing.
+# It only reads: the status view never gives out an id.
+status_card() { # branch
+  local task=${1#worktree-} n f title intent marked names lines i epic=""
+  [ "$task" != "$1" ] || task=${1#feature/}
+  n=$(board_id_n task "$task")
+  if [ -z "$n" ]; then
+    # An idea with no task list: its worktree is the idea's own card.
+    n=$(board_id_n epic "$task")
+    [ -z "$n" ] || printf '%s · %s' "$(board_id_show "$n")" "$task"
+    return 0
+  fi
+  for f in "$main_checkout"/.se/epics/*.md; do
+    [ -f "$f" ] || continue
+    board_epic_read "$f"
+    for ((i = 0; i < ${#names[@]}; i++)); do [ "${names[$i]}" != "$task" ] || epic=$(basename "$f" .md); done
+  done
+  printf '%s · %s' "$(board_id_show "$n")" "${epic:+$epic / }$task"
+}
+
 cmd_status() {
   # Live overlay: cwds of running claude sessions (empty after reboot — fine).
   running_cwds=""
@@ -1305,23 +1388,10 @@ except Exception:
   # Reading a folder's SESS_READ newest transcripts measures ~57ms; reading
   # every one of them ~620ms, too slow for a board that should feel instant.
   # A session older than a folder's SESS_READ newest is not offered.
-  SESS_READ=8
   SESS_SHOW=3
-
-  sess_id=() sess_when=() sess_title=() sess_owner=() sess_home=()
-  for ((i = 0; i < ${#paths[@]}; i++)); do
-    d=$(session_dir "${paths[$i]}")
-    while IFS= read -r f; do
-      [ -n "$f" ] || continue
-      t=$(grep -m1 -o '"aiTitle":"[^"]*"' "$d/$f" 2>/dev/null | sed 's/"aiTitle":"//; s/"$//')
-      [ -n "$t" ] || t="(untitled)"
-      sess_id+=("${f%.jsonl}")
-      sess_when+=("$(mtime_epoch "$d/$f")")
-      sess_title+=("$t")
-      sess_owner+=("$i")
-      sess_home+=("$(checkout_of "$(session_worktree "$d/$f")" "$i")")
-    done < <(/bin/ls -t "$d" 2>/dev/null | grep '\.jsonl$' | head -"$SESS_READ")
-  done
+  gather_sessions
+  board_pre=$(board_prefix)
+  board_ids_load
 
   for ((i = 0; i < ${#paths[@]}; i++)); do
     p=${paths[$i]} b=${branches[$i]}
@@ -1397,6 +1467,8 @@ except Exception:
       "$gitcolor" "$gitpad" "$C_RESET" \
       "$todocolor" "$todopad" "$C_RESET" \
       "$nextpad" "$sess"
+    card=$(status_card "$b")
+    [ -z "$card" ] || printf '%s  card %s%s\n' "$C_DIM" "$card" "$C_RESET"
 
     # --- anomalies ---
     # "Merged" needs care: a freshly created branch's tip is reachable from
@@ -2913,30 +2985,106 @@ board_pr() { # state head-oid-or-empty branch...
     ($2 in wanted) && $3 == state && (oid == "" || $4 == oid) { print $1; exit }'
 }
 
-# Sets card_col and card_note for one task. Reads prs, gh_ok and archived from
-# board_records. $2 is the task's branch, empty when it has none yet.
+# The one rule for what a wave header is, shared so the counts and the steps
+# cannot disagree. Strict, because prose and wrapped steps also begin "wave 2".
+board_wave_awk='
+  function wave_of(line) {
+    sub(/^[[:space:]*#]*/, "", line)
+    if (line !~ /^[Ww][Aa][Vv][Ee][[:space:]]+[0-9]+([[:space:]]*$|:| \(|\*\*)/) return ""
+    match(line, /[0-9]+/)
+    return substr(line, RSTART, RLENGTH) + 0
+  }
+  # The words after the colon of a wave header, or nothing. A note in brackets
+  # may come first; it ends at the last ")" that a colon or the line end follows.
+  function wave_title(line,   i, end) {
+    sub(/^[[:space:]*#]*/, "", line)
+    sub(/^[Ww][Aa][Vv][Ee][[:space:]]+[0-9]+\**/, "", line)
+    if (substr(line, 1, 2) == " (") {
+      for (i = 3; i <= length(line); i++)
+        if (substr(line, i, 1) == ")" && substr(line, i + 1) ~ /^[[:space:]]*(:|$)/) end = i
+      if (!end) return ""
+      line = substr(line, end + 1)
+      sub(/^[[:space:]]*/, "", line)
+    }
+    if (substr(line, 1, 1) != ":") return ""
+    line = substr(line, 2)
+    gsub(/\t/, " ", line)
+    sub(/^[[:space:]*]+/, "", line)
+    sub(/[[:space:]*]+$/, "", line)
+    line = substr(line, 1, 80)
+    sub(/ +$/, "", line)
+    return line
+  }
+'
+
+# "wave ticked total title", tab-separated, for each wave of a plan on stdin that
+# has checklist items under it, in the order of the checklist. The title is that
+# of the header the items are under. Wave 0 is a wave, hence the flag.
+board_plan_waves() {
+  awk "$board_wave_awk"'
+    /^## / { inside = 0 }
+    { w = wave_of($0) }
+    w != "" { wave = w; heading = wave_title($0); inside = 1; next }
+    inside && /^[[:space:]]*- \[[ x]\]/ {
+      if (!(wave in all)) order[++n] = wave
+      all[wave]++
+      if (title[wave] == "") title[wave] = heading
+      if ($0 ~ /- \[x\]/) ticked[wave]++
+    }
+    END {
+      for (i = 1; i <= n; i++) {
+        w = order[i]
+        print w "\t" ticked[w] + 0 "\t" all[w] (title[w] == "" ? "" : "\t" title[w])
+      }
+    }
+  '
+}
+
+# The names of the finished plans filed on the base branch, one per line.
+board_archived() {
+  git -C "$main_checkout" ls-tree --name-only "$baseref" docs/plan/archive/ 2>/dev/null |
+    sed -n 's|^docs/plan/archive/\(.*\)\.md$|\1|p' | grep -vix readme
+}
+
+# True when one of them is filed under a name this task's worktree may have had.
+# Reads archived.
+board_finished() { # task
+  local n name
+  for n in "worktree-$1" "feature/$1" "$1"; do
+    for name in "${n//\//-}" "${n//[^A-Za-z0-9._-]/-}"; do
+      case $'\n'"$archived"$'\n' in *$'\n'"$name"$'\n'*) return 0 ;; esac
+    done
+  done
+  return 1
+}
+
+# Sets card_col and card_note for one task, with the step that comes next
+# (card_next_key, card_next) and its plan's waves (card_waves). Reads prs, gh_ok
+# and archived from board_records. $2 is the task's branch, empty when it has
+# none yet.
 board_card() { # task branch intent
-  local task=$1 b=$2 intent=$3 p="" plan="" has_plan="" n name num tip
+  local task=$1 b=$2 intent=$3 p="" plan="" has_plan="" num tip nw first
   local ticked=0 unticked=0 has_test=0 has_files=0 unverified=0 total=0 reasons=""
-  card_col="" card_note=""
+  card_col="" card_note="" card_waves=""
+  card_next_key=none card_next=finished
 
   [ -z "$b" ] || p=$(board_checkout "$b")
 
   # The archived plan outlives teardown, so it is asked for by name, not branch.
   if [ -z "$b" ] || ! board_live_plan "$b" "$p"; then
-    for n in "worktree-$task" "feature/$task" "$task"; do
-      for name in "${n//\//-}" "${n//[^A-Za-z0-9._-]/-}"; do
-        case $'\n'"$archived"$'\n' in *$'\n'"$name"$'\n'*) card_col=done; return 0 ;; esac
-      done
-    done
+    ! board_finished "$task" || { card_col=done; return 0; }
   fi
   if [ -z "$b" ]; then
     # Torn down after a merge on GitHub: only the pull request remembers it.
     local heads=("worktree-$task" "feature/$task" "$task")
     num=$(board_pr OPEN "" "${heads[@]}")
-    if [ -n "$num" ]; then card_col=review card_note="pull request $num"
+    if [ -n "$num" ]; then
+      card_col=review card_note="pull request $num"
+      card_next_key=review card_next="review pull request $num; the merge is yours"
     elif [ -n "$(board_pr MERGED "" "${heads[@]}")" ]; then card_col=done
-    else card_col=prioritised card_note=$intent
+    else
+      card_col=prioritised card_note=$intent
+      card_next_key=plan card_next="start its worktree and plan it"
     fi
     return 0
   fi
@@ -2945,27 +3093,43 @@ board_card() { # task branch intent
     has_plan=1
     read -r ticked unticked has_test has_files unverified <<< "$(printf '%s\n' "$plan" | board_plan_facts)"
     total=$((ticked + unticked))
+    card_waves=$(printf '%s\n' "$plan" | board_plan_waves)
   fi
+  nw=$(printf '%s' "$card_waves" | grep -c .)
+  first=$(printf '%s\n' "$card_waves" | awk '$2 != $3 { print $1; exit }')
 
   if [ -n "$gh_ok" ]; then
     num=$(board_pr OPEN "" "$b")
-    if [ -n "$num" ]; then card_col=review card_note="pull request $num"; return 0; fi
+    if [ -n "$num" ]; then
+      card_col=review card_note="pull request $num"
+      card_next_key=review card_next="review pull request $num; the merge is yours"
+      return 0
+    fi
     # At the merged commit only: a reused name with newer work is not done.
     tip=$(git -C "$main_checkout" rev-parse -q --verify "refs/heads/$b")
     if [ -n "$(board_pr MERGED "$tip" "$b")" ]; then card_col=done; return 0; fi
   elif git -C "$main_checkout" rev-parse -q --verify "refs/remotes/origin/$b" >/dev/null 2>&1 &&
        [ "$unticked" = 0 ] && [ "$ticked" != 0 ]; then
     card_col=review card_note="pushed, all steps ticked"
+    card_next_key=review card_next="review it; the merge is yours"
     return 0
   fi
 
   if board_has_code "$b" "$p"; then
     card_col=progress card_note="no plan"
-    [ -z "$has_plan" ] || card_note="$ticked of $total steps done"
+    card_next_key=plan card_next="write its plan"
+    [ -n "$has_plan" ] || return 0
+    card_note="$ticked of $total steps done"
+    card_next_key=build card_next="carry on with the next open step"
+    if [ "$unticked" = 0 ] && [ "$ticked" != 0 ]; then
+      card_next_key=pr card_next="open the pull request"
+    elif [ -n "$first" ]; then
+      card_next="carry on with wave $first"
+    fi
     return 0
   fi
 
-  card_col=prioritised
+  card_col=prioritised card_next_key=plan card_next="plan it"
   if [ -z "$has_plan" ]; then card_note=$intent; return 0; fi
   [ "$has_test" = 1 ] || reasons="$reasons, no test plan"
   [ "$has_files" = 1 ] || reasons="$reasons, no files list"
@@ -2978,9 +3142,13 @@ board_card() { # task branch intent
   fi
   if [ -n "$reasons" ]; then
     card_note="plan started. Not ready: ${reasons#, }"
+    card_next="finish the plan: ${reasons#, }"
   else
     card_col=ready card_note="$total steps, test plan, files listed"
     [ "$total" != 1 ] || card_note="1 step, test plan, files listed"
+    card_next_key=build card_next="build it"
+    [ "$nw" = 0 ] || card_next="build wave ${first:-1}"
+    if [ "$nw" = 1 ]; then card_note="1 wave, $card_note"; elif [ "$nw" != 0 ]; then card_note="$nw waves, $card_note"; fi
   fi
 }
 
@@ -3019,20 +3187,232 @@ board_epic_read() { # file
   done < "$1"
 }
 
+# --- card ids, and the order of Prioritised ------------------------------------
+# .se/ids gives every epic, task and loose worktree a number that is never used
+# again: `<n> TAB epic|task TAB <name>`. .se/order lists the numbers of ranked
+# cards from the top. Both sit beside the epics, so they sync with them.
+
+# The letters this project's ids start with: .se/prefix, or its initials.
+board_prefix() {
+  local p="" word out=""
+  [ ! -f "$main_checkout/.se/prefix" ] || IFS= read -r p < "$main_checkout/.se/prefix"
+  p=${p%$'\r'}
+  if [[ $p =~ ^[A-Z][A-Z0-9]{0,5}$ ]]; then printf '%s' "$p"; return 0; fi
+  for word in $(basename "$main_checkout" | LC_ALL=C tr '[:lower:]' '[:upper:]' | LC_ALL=C tr -c 'A-Z0-9\n' ' '); do
+    out="$out${word:0:1}"
+  done
+  out=$(printf '%s' "$out" | LC_ALL=C sed 's/^[0-9]*//')
+  printf '%s' "${out:0:4}"
+  [ -n "$out" ] || printf 'C'
+}
+
+board_ids_load() {
+  local n kind name
+  id_n=() id_kind=() id_name=()
+  [ -f "$main_checkout/.se/ids" ] || return 0
+  while IFS=$'\t' read -r n kind name || [ -n "$n" ]; do
+    [[ $n =~ ^[0-9]+$ ]] && [ -n "$name" ] || continue
+    id_n+=("$((10#$n))") id_kind+=("$kind") id_name+=("${name%$'\r'}")
+  done < "$main_checkout/.se/ids"
+}
+
+board_id_n() { # kind name -> its number, or nothing
+  local k
+  for ((k = 0; k < ${#id_n[@]}; k++)); do
+    if [ "${id_kind[$k]}" = "$1" ] && [ "${id_name[$k]}" = "$2" ]; then
+      printf '%s' "${id_n[$k]}"
+      return 0
+    fi
+  done
+}
+
+board_id_show() { # number -> SE-007, or nothing for no number
+  [ -z "$1" ] || printf '%s-%03d' "$board_pre" "$1"
+}
+
+# One writer at a time for ids and order. A lock left by a run that died is
+# taken over after ten seconds.
+board_lock_stale() { # folder
+  local made
+  made=$(mtime_epoch "$1")
+  [ -n "$made" ] && [ $(( $(date +%s) - made )) -gt 10 ]
+}
+
+board_ids_lock() {
+  local dir="$main_checkout/.se" tries=0
+  local mine="$dir/ids.lock.$$"
+  mkdir -p "$dir" 2>/dev/null || return 1
+  until mkdir "$dir/ids.lock" 2>/dev/null; do
+    # Renaming lets only one waiter win. One that looked too early may have
+    # renamed the winner's new lock instead, so that one is put back.
+    if board_lock_stale "$dir/ids.lock" && mv "$dir/ids.lock" "$mine" 2>/dev/null; then
+      if board_lock_stale "$mine" || [ -e "$dir/ids.lock" ]; then rm -rf "$mine"
+      else mv "$mine" "$dir/ids.lock" 2>/dev/null
+      fi
+    fi
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || return 1
+    sleep 0.1
+  done
+}
+
+board_ids_unlock() { rmdir "$main_checkout/.se/ids.lock" 2>/dev/null; }
+
+# The branch a card's work is on, or nothing: the names a worktree may give it.
+board_branch_of() { # task
+  local n
+  for n in "worktree-$1" "feature/$1" "$1"; do
+    if git -C "$main_checkout" rev-parse -q --verify "refs/heads/$n" >/dev/null 2>&1; then
+      printf '%s' "$n"
+      return 0
+    fi
+  done
+}
+
+# After this every epic, task and loose worktree has a number, and board_pre and
+# the id lists are set. A cloud session gives none out: two machines numbering
+# at once would give one number to two cards.
+board_ids_sync() {
+  local f epic title intent marked names lines i k b task max=0 missing=""
+  local want_kind=() want_name=() listed=" "
+  board_pre=$(board_prefix)
+  board_ids_load
+  for f in "$main_checkout"/.se/epics/*.md; do
+    [ -f "$f" ] || continue
+    epic=$(basename "$f" .md)
+    board_epic_read "$f"
+    want_kind+=(epic) want_name+=("$epic")
+    # An idea's worktree is the idea's own card.
+    [ "${#names[@]}" -gt 0 ] || listed="$listed$epic "
+    for ((i = 0; i < ${#names[@]}; i++)); do
+      want_kind+=(task) want_name+=("${names[$i]}")
+      listed="$listed${names[$i]} "
+    done
+  done
+  for ((k = 1; k < ${#branches[@]}; k++)); do
+    b=${branches[$k]}
+    [ "$b" != "(detached)" ] && [ "$b" != "$base" ] || continue
+    task=${b#worktree-}
+    [ "$task" != "$b" ] || task=${b#feature/}
+    case "$listed" in *" $task "*) continue ;; esac
+    want_kind+=(task) want_name+=("$task")
+  done
+  for ((i = 0; i < ${#want_kind[@]}; i++)); do
+    [ -n "$(board_id_n "${want_kind[$i]}" "${want_name[$i]}")" ] || missing=1
+  done
+  [ -n "$missing" ] && [ "${CLAUDE_CODE_REMOTE:-}" != "true" ] || return 0
+  board_ids_lock || return 0
+  # Another run may have numbered them while this one waited.
+  board_ids_load
+  for ((k = 0; k < ${#id_n[@]}; k++)); do [ "${id_n[$k]}" -le "$max" ] || max=${id_n[$k]}; done
+  [ -z "$(tail -c 1 "$main_checkout/.se/ids" 2>/dev/null)" ] || echo >> "$main_checkout/.se/ids"
+  for ((i = 0; i < ${#want_kind[@]}; i++)); do
+    [ -z "$(board_id_n "${want_kind[$i]}" "${want_name[$i]}")" ] || continue
+    max=$((max + 1))
+    printf '%s\t%s\t%s\n' "$max" "${want_kind[$i]}" "${want_name[$i]}" >> "$main_checkout/.se/ids" || break
+    id_n+=("$max") id_kind+=("${want_kind[$i]}") id_name+=("${want_name[$i]}")
+  done
+  board_ids_unlock
+  board_exclude
+}
+
+# The number in a word shaped like one of this project's ids (SE-007, se-7,
+# SE-007.2 for a wave), or nothing.
+board_id_word() { # word
+  local pre
+  [[ $1 =~ ^([A-Za-z][A-Za-z0-9]*)-0*([0-9]+)(\.[0-9]+)?$ ]] || return 0
+  pre=$(printf '%s' "${BASH_REMATCH[1]}" | LC_ALL=C tr '[:lower:]' '[:upper:]')
+  [ "$pre" != "$board_pre" ] || printf '%s' "$((10#${BASH_REMATCH[2]}))"
+}
+
+board_order_load() {
+  local n k seen
+  order_ns=()
+  [ -f "$main_checkout/.se/order" ] || return 0
+  while IFS= read -r n || [ -n "$n" ]; do
+    n=${n%$'\r'}
+    [[ $n =~ ^[0-9]+$ ]] || continue
+    n=$((10#$n)) seen=""
+    for ((k = 0; k < ${#order_ns[@]}; k++)); do [ "${order_ns[$k]}" != "$n" ] || seen=1; done
+    [ -n "$seen" ] || order_ns+=("$n")
+  done < "$main_checkout/.se/order"
+}
+
+board_rank_of() { # number -> its place from the top, or nothing
+  local k
+  [ -n "$1" ] || return 0
+  for ((k = 0; k < ${#order_ns[@]}; k++)); do
+    if [ "${order_ns[$k]}" = "$1" ]; then printf '%s' "$((k + 1))"; return 0; fi
+  done
+}
+
+# Writes order_ns as the new order. The caller holds the lock.
+board_order_write() {
+  local k out="" file="$main_checkout/.se/order"
+  # mv into a folder would succeed and leave no order.
+  [ ! -d "$file" ] || return 1
+  for ((k = 0; k < ${#order_ns[@]}; k++)); do out="$out${order_ns[$k]}"$'\n'; done
+  printf '%s' "$out" > "$file.$$" && mv -f "$file.$$" "$file" && return 0
+  rm -f "$file.$$"
+  return 1
+}
+
+# Every pull request of the project, asked for once in a run: board_prs holds
+# them and board_gh_ok says the answer came.
+board_prs_fetch() {
+  [ -z "${board_prs_asked:-}" ] || return 0
+  board_prs_asked=1 board_prs="" board_gh_ok=""
+  # se-debt: the newest 200 pull requests of any state, a project where an open one is older than that
+  if command -v gh >/dev/null 2>&1; then
+    board_prs=$(cd "$main_checkout" && gh pr list --state all --limit 200 --json number,headRefName,state,headRefOid \
+      --jq '.[] | "\(.number)\t\(.headRefName)\t\(.state)\t\(.headRefOid)"' </dev/null 2>/dev/null) && board_gh_ok=1
+  fi
+}
+
+# One card's records, added to board_records' list: the card, its next step,
+# its waves and its last session. The two numbers in front sort them: the
+# card's place in the order, then the place it was found.
+board_block() { # epic task kind name by [branch]
+  local n id pos="" k at="" newest="" w d a title
+  n=$(board_id_n "$3" "$4")
+  id=$(board_id_show "$n")
+  pos=$(board_rank_of "$n")
+  # A task with no place of its own stands where its epic stood.
+  [ -n "$pos" ] || [ "$3" != task ] || [ -z "$1" ] || pos=$(board_rank_of "$(board_id_n epic "$1")")
+  board_put "${pos:-999999}" "$(board_emit CARD "$card_col" "$1" "$2" "$card_note" "$id" "$5")"
+  board_put "${pos:-999999}" "$(board_emit NEXT "$id" "$card_next_key" "$card_next")"
+  while IFS=$'\t' read -r w d a title; do
+    [ -n "$w" ] || continue
+    board_put "${pos:-999999}" "$(board_emit WAVE "$id" "$w" "$d" "$a" ${title:+"$title"})"
+  done <<< "$card_waves"
+  [ -n "${6:-}" ] || return 0
+  for ((k = 0; k < ${#branches[@]}; k++)); do [ "${branches[$k]}" != "$6" ] || at=$k; done
+  [ -n "$at" ] || return 0
+  for ((k = 0; k < ${#sess_id[@]}; k++)); do
+    [ "${sess_home[$k]}" = "$at" ] || continue
+    if [ -z "$newest" ] || [ "${sess_when[$k]}" -gt "${sess_when[$newest]}" ]; then newest=$k; fi
+  done
+  [ -z "$newest" ] || board_put "${pos:-999999}" "$(board_emit SESSION "$id" "${sess_id[$newest]}" "${paths[$at]}")"
+}
+
+board_put() { # place record
+  seq=$((seq + 1))
+  cards="$cards$1"$'\t'"$seq"$'\t'"$2"$'\n'
+}
+
 # Every card of this project, worked out once: the text view prints from these
 # records, so it and --records cannot disagree.
 board_records() {
-  local f epic title intent marked names lines i k n b task name col
-  local epic_count=0 task_count=0 listed=" " claimed="" older=0 cards=""
-  local prs="" gh_ok="" archived card_col card_note
+  local f epic title intent marked names lines i k n b task name by
+  local epic_count=0 task_count=0 listed=" " claimed="" older=0 cards="" seq=0
+  local prs gh_ok archived card_col card_note card_next_key card_next card_waves
 
-  archived=$(git -C "$main_checkout" ls-tree --name-only "$baseref" docs/plan/archive/ 2>/dev/null |
-    sed -n 's|^docs/plan/archive/\(.*\)\.md$|\1|p' | grep -vix readme)
-  # se-debt: the newest 200 pull requests of any state, a project where an open one is older than that
-  if command -v gh >/dev/null 2>&1; then
-    prs=$(cd "$main_checkout" && gh pr list --state all --limit 200 --json number,headRefName,state,headRefOid \
-      --jq '.[] | "\(.number)\t\(.headRefName)\t\(.state)\t\(.headRefOid)"' </dev/null 2>/dev/null) && gh_ok=1
-  fi
+  archived=$(board_archived)
+  board_prs_fetch
+  prs=$board_prs gh_ok=$board_gh_ok
+  board_ids_sync
+  board_order_load
+  gather_sessions
 
   for f in "$main_checkout"/.se/epics/*.md; do
     [ -f "$f" ] || continue
@@ -3040,23 +3420,36 @@ board_records() {
     epic_count=$((epic_count + 1))
     board_epic_read "$f"
 
+    # An idea with no task list is one card, and a worktree named after it is
+    # that card: the work decides its column from then on.
     if [ "${#names[@]}" -eq 0 ]; then
-      col=idea
-      [ -z "$marked" ] || col=prioritised
-      cards="$cards$(board_emit CARD "$col" "$epic" "" "${intent:-$title}")"$'\n'
+      listed="$listed$epic "
+      for n in "worktree-$epic" "feature/$epic" "$epic"; do
+        claimed="$claimed${n//\//-}"$'\n'"${n//[^A-Za-z0-9._-]/-}"$'\n'
+      done
+      b=$(board_branch_of "$epic")
+      board_card "$epic" "$b" "${intent:-$title}"
+      by=work
+      # Nothing but the file: Idea or Prioritised is the owner's own call.
+      if [ -z "$b" ] && [ "$card_col" = prioritised ]; then
+        by=hand
+        if [ -z "$marked" ]; then
+          card_col=idea card_next_key=wait card_next="nothing until it is prioritised"
+        fi
+      fi
+      board_block "$epic" "" epic "$epic" "$by" "$b"
       continue
     fi
     for ((i = 0; i < ${#names[@]}; i++)); do
       task=${names[$i]}
       task_count=$((task_count + 1))
       listed="$listed$task "
-      b=""
       for n in "worktree-$task" "feature/$task" "$task"; do
         claimed="$claimed${n//\//-}"$'\n'"${n//[^A-Za-z0-9._-]/-}"$'\n'
-        [ -n "$b" ] || ! git -C "$main_checkout" rev-parse -q --verify "refs/heads/$n" >/dev/null 2>&1 || b=$n
       done
+      b=$(board_branch_of "$task")
       board_card "$task" "$b" "${lines[$i]}"
-      cards="$cards$(board_emit CARD "$card_col" "$epic" "$task" "$card_note")"$'\n'
+      board_block "$epic" "$task" task "$task" work "$b"
     done
   done
 
@@ -3068,7 +3461,7 @@ board_records() {
     [ "$task" != "$b" ] || task=${b#feature/}
     case "$listed" in *" $task "*) continue ;; esac
     board_card "$task" "$b" ""
-    cards="$cards$(board_emit CARD "$card_col" "" "$task" "$card_note")"$'\n'
+    board_block "" "$task" task "$task" work "$b"
   done
 
   while IFS= read -r name; do
@@ -3077,14 +3470,14 @@ board_records() {
   done <<< "$archived"
 
   board_emit META "$(basename "$main_checkout")" "$main_checkout" "$epic_count" "$task_count"
-  printf '%s' "$cards"
+  printf '%s' "$cards" | sort -t $'\t' -k1,1n -k2,2n | cut -f3-
   [ "$older" -eq 0 ] || board_emit OLDER "$older"
 }
 
 # --- the two things written by hand: a new idea, and its priority -------------
 
 cmd_board_add() { # [--details text] [--] text...
-  local text name file n="" details=""
+  local text name file n="" details="" archived
   if [ "${1:-}" = "--details" ] && [ $# -ge 2 ]; then
     # The paragraph under the title, without blank lines at either end.
     details=$(printf '%s' "$2" | tr -d '\r' |
@@ -3114,6 +3507,12 @@ cmd_board_add() { # [--details text] [--] text...
     echo "se board add: an epic named '$name' already exists" >&2
     return 1
   fi
+  # The new card would take over that work's column.
+  archived=$(board_archived)
+  if [ -n "$(board_branch_of "$name")" ] || board_finished "$name"; then
+    echo "se board add: '$name' is already the name of other work here; word the idea differently" >&2
+    return 1
+  fi
   # noclobber: two sessions adding the same idea at once must not share a file.
   if ! mkdir -p "${file%/*}" ||
      ! (set -C; printf '# %s\n%s' "$text" "${details:+$'\n'$details$'\n'}" > "$file") 2>/dev/null; then
@@ -3121,11 +3520,13 @@ cmd_board_add() { # [--details text] [--] text...
     return 1
   fi
   board_exclude
+  # Numbered now, so ids run in the order ideas were written down.
+  board_ids_sync
   echo "added idea: $name (.se/epics/$name.md)"
 }
 
-cmd_board_mark() { # prioritise|deprioritise name
-  local verb=$1 file tmp title intent marked names lines
+cmd_board_mark() { # prioritise|deprioritise name-or-id
+  local verb=$1 file tmp title intent marked names lines name n k failed="" kept=()
   shift
   if [ $# -ne 1 ]; then
     echo "se board $verb: name the epic (se board $verb <name>)" >&2
@@ -3136,7 +3537,17 @@ cmd_board_mark() { # prioritise|deprioritise name
     echo "se board $verb: '$1' is not an epic name (letters, digits, dots, dashes and underscores)" >&2
     return 2
   fi
-  file="$main_checkout/.se/epics/$1.md"
+  name=$1
+  board_ids_sync
+  # A card's id names its epic too.
+  if [ ! -f "$main_checkout/.se/epics/$name.md" ]; then
+    n=$(board_id_word "$name")
+    for ((k = 0; k < ${#id_n[@]}; k++)); do
+      [ -n "$n" ] && [ "${id_n[$k]}" = "$n" ] && [ "${id_kind[$k]}" = epic ] || continue
+      name=${id_name[$k]}
+    done
+  fi
+  file="$main_checkout/.se/epics/$name.md"
   if [ ! -f "$file" ]; then
     echo "se board $verb: no epic named '$1' (se board lists them)" >&2
     return 1
@@ -3146,6 +3557,11 @@ cmd_board_mark() { # prioritise|deprioritise name
     echo "se board $verb: '$1' has tasks already; their plans decide the column" >&2
     return 1
   fi
+  if [ -n "$(board_branch_of "$name")" ]; then
+    echo "se board $verb: work on '$name' has started; its plan decides the column" >&2
+    return 1
+  fi
+  set -- "$name"
   tmp="$file.$$"
   if [ "$verb" = "prioritise" ]; then
     if [ -n "$marked" ]; then echo "$1 is already prioritised"; return 0; fi
@@ -3168,7 +3584,423 @@ cmd_board_mark() { # prioritise|deprioritise name
     echo "se board $verb: could not write .se/epics/$1.md" >&2
     return 1
   fi
+  # A newly prioritised card goes to the bottom; one sent back leaves the order.
+  n=$(board_id_n epic "$name")
+  if [ -n "$n" ] && board_ids_lock; then
+    board_order_load
+    if [ "$verb" = "prioritise" ]; then
+      [ -n "$(board_rank_of "$n")" ] || order_ns+=("$n")
+      board_order_write || failed=1
+    elif [ -n "$(board_rank_of "$n")" ]; then
+      for ((k = 0; k < ${#order_ns[@]}; k++)); do [ "${order_ns[$k]}" = "$n" ] || kept+=("${order_ns[$k]}"); done
+      order_ns=(${kept[@]+"${kept[@]}"})
+      board_order_write || failed=1
+    fi
+    board_ids_unlock
+  fi
+  if [ -n "$failed" ]; then
+    echo "se board $verb: could not write .se/order" >&2
+    return 1
+  fi
   if [ "$verb" = "prioritise" ]; then echo "prioritised: $1"; else echo "back to idea: $1"; fi
+}
+
+cmd_board_prefix() { # [letters]
+  local p
+  if [ $# -eq 0 ]; then board_prefix; echo; return 0; fi
+  p=$(printf '%s' "$1" | LC_ALL=C tr '[:lower:]' '[:upper:]')
+  if [ $# -ne 1 ] || ! [[ $p =~ ^[A-Z][A-Z0-9]{0,5}$ ]]; then
+    echo "se board prefix: '$1' is not a prefix (a letter, then up to five letters or digits)" >&2
+    return 2
+  fi
+  if ! mkdir -p "$main_checkout/.se" || ! printf '%s\n' "$p" > "$main_checkout/.se/prefix"; then
+    echo "se board prefix: could not write .se/prefix" >&2
+    return 1
+  fi
+  board_exclude
+  echo "ids here now start $p-"
+}
+
+board_col_words() { # column -> its heading in words
+  case "$1" in
+    idea) printf 'Idea' ;;
+    prioritised) printf 'Prioritised' ;;
+    ready) printf 'Engineering ready' ;;
+    progress) printf 'In progress' ;;
+    review) printf 'In review' ;;
+    done) printf 'Done' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# Finds the card a word names, by id or by name, among this run's records. Sets
+# found_id, found_kind, found_name and found_line (its CARD record; empty for an
+# epic with tasks, which is no card itself). Says why and returns 1 for none.
+board_find() { # verb word records
+  local verb=$1 word=$2 records=$3 n k id line
+  found_id="" found_line="" found_kind="" found_name=""
+  n=$(board_id_word "$word")
+  for ((k = 0; k < ${#id_n[@]}; k++)); do
+    if [ -n "$n" ]; then
+      [ "${id_n[$k]}" = "$n" ] || continue
+    else
+      [ "${id_name[$k]}" = "$word" ] || continue
+    fi
+    id=$(board_id_show "${id_n[$k]}")
+    line=$(printf '%s\n' "$records" | awk -F'\t' -v id="$id" '$1 == "CARD" && $6 == id { print; exit }')
+    # An id outlives its card, so only one on the board counts.
+    if [ -z "$line" ]; then
+      [ "${id_kind[$k]}" = epic ] && printf '%s\n' "$records" |
+        awk -F'\t' -v e="${id_name[$k]}" '$1 == "CARD" && $3 == e && $4 != "" { found = 1 } END { exit !found }' ||
+        continue
+    fi
+    found_kind=${id_kind[$k]} found_name=${id_name[$k]} found_id=$id found_line=$line
+    # An epic and a task may share a name: the epic is meant.
+    [ "$found_kind" != epic ] || break
+  done
+  [ -z "$found_id" ] || return 0
+  if [ -n "$n" ]; then
+    echo "se board $verb: no card $(board_id_show "$n") here (se board lists them)" >&2
+  elif [[ $word =~ ^[A-Za-z][A-Za-z0-9]*-[0-9]+(\.[0-9]+)?$ ]]; then
+    echo "se board $verb: no card $(printf '%s' "$word" | LC_ALL=C tr '[:lower:]' '[:upper:]') here: ids in this project start $board_pre-" >&2
+  else
+    echo "se board $verb: no card $word here (se board lists them)" >&2
+  fi
+  return 1
+}
+
+cmd_board_rank() { # card place
+  local records col place=${2:-} n k count=0 slot=0 target p_old=() p_new=()
+  if [ $# -ne 2 ] || ! [[ $place =~ ^[0-9]+$ ]] || [ "$((10#$place))" -lt 1 ]; then
+    echo "se board rank: give a card and a place (se board rank <id> <place>)" >&2
+    return 2
+  fi
+  place=$((10#$place))
+  records=$(board_records)
+  board_pre=$(board_prefix)
+  board_ids_load
+  board_find rank "$1" "$records" || return 1
+  if [ -z "$found_line" ]; then
+    echo "se board rank: $found_id has tasks; rank those (se board card $found_id lists them)" >&2
+    return 1
+  fi
+  col=$(printf '%s' "$found_line" | cut -f2)
+  if [ "$col" != "prioritised" ]; then
+    echo "se board rank: $found_id is under $(board_col_words "$col"); only Prioritised is ordered" >&2
+    return 1
+  fi
+  target=$(board_id_n "$found_kind" "$found_name")
+  # The numbers of the Prioritised cards as they stand, top first.
+  while IFS= read -r n; do
+    [ -z "$n" ] || p_old+=("$n")
+  done < <(printf '%s\n' "$records" |
+    awk -F'\t' '$1 == "CARD" && $2 == "prioritised" && $6 != "" { sub(/^.*-0*/, "", $6); print $6 }')
+  for ((k = 0; k < ${#p_old[@]}; k++)); do
+    [ "${p_old[$k]}" != "$target" ] || continue
+    count=$((count + 1))
+    [ "$count" != "$place" ] || p_new+=("$target")
+    p_new+=("${p_old[$k]}")
+  done
+  if [ "$place" -gt "$count" ]; then
+    p_new+=("$target")
+    place=$((count + 1))
+  fi
+  if ! board_ids_lock; then
+    echo "se board rank: could not write .se/order" >&2
+    return 1
+  fi
+  board_order_load
+  # Every Prioritised card gets a place of its own, then those places are
+  # handed out again in the new order. Cards in other columns keep theirs.
+  for ((k = 0; k < ${#p_old[@]}; k++)); do
+    [ -n "$(board_rank_of "${p_old[$k]}")" ] || order_ns+=("${p_old[$k]}")
+  done
+  for ((k = 0; k < ${#order_ns[@]}; k++)); do
+    for ((n = 0; n < ${#p_old[@]}; n++)); do
+      [ "${order_ns[$k]}" = "${p_old[$n]}" ] || continue
+      order_ns[$k]=${p_new[$slot]}
+      slot=$((slot + 1))
+      break
+    done
+  done
+  if ! board_order_write; then
+    board_ids_unlock
+    echo "se board rank: could not write .se/order" >&2
+    return 1
+  fi
+  board_ids_unlock
+  echo "$found_id is now $place of ${#p_old[@]} in Prioritised"
+}
+
+# The web address of the project on GitHub, or nothing.
+board_web() {
+  local url
+  url=$(git -C "$main_checkout" remote get-url origin 2>/dev/null) || return 0
+  case "$url" in
+    git@github.com:*) url="https://github.com/${url#git@github.com:}" ;;
+    ssh://git@github.com/*) url="https://github.com/${url#ssh://git@github.com/}" ;;
+    https://github.com/*) ;;
+    *) return 0 ;;
+  esac
+  url=${url%.git}
+  printf '%s' "${url%/}"
+}
+
+# A file of the card's work as it stands now: in its checkout, else at its
+# branch tip, else on the base branch.
+board_file_text() { # path branch checkout
+  if [ -n "$3" ] && [ -f "$3/$1" ]; then cat "$3/$1"; return 0; fi
+  if [ -n "$2" ] && git -C "$main_checkout" cat-file -p "refs/heads/$2:$1" 2>/dev/null; then return 0; fi
+  git -C "$main_checkout" cat-file -p "$baseref:$1" 2>/dev/null
+}
+
+# Everything about the card board_find found, one record per line: the card,
+# its next step and session, the idea, the plan's waves, steps, files and test
+# plan, the decisions, architecture docs and tests the work changed, and the
+# pull request. Reads prs from cmd_board_card.
+board_card_records() { # records
+  local records=$1 col="" epic task name="" b="" p="" plan="" file n f i num="" state="" web
+  local changed="" path text title fork count line intent marked names lines w d a
+  if [ -n "$found_line" ]; then
+    col=$(printf '%s' "$found_line" | cut -f2)
+    epic=$(printf '%s' "$found_line" | cut -f3)
+    task=$(printf '%s' "$found_line" | cut -f4)
+    name=${task:-$epic}
+    printf '%s\n' "$found_line"
+    printf '%s\n' "$records" | awk -F'\t' -v id="$found_id" '($1 == "NEXT" || $1 == "SESSION") && $2 == id'
+  else
+    epic=$found_name task=""
+    count=$(printf '%s\n' "$records" | awk -F'\t' -v e="$epic" '$1 == "CARD" && $3 == e { n++ } END { print n + 0 }')
+    line="$count tasks"
+    [ "$count" != 1 ] || line="1 task"
+    board_emit CARD epic "$epic" "" "$line" "$found_id" work
+    # The epic's next step is its first unfinished task's.
+    printf '%s\n' "$records" | awk -F'\t' -v e="$epic" -v id="$found_id" '
+      $1 == "CARD" { mine = ($3 == e && $2 != "done" && first == "") ; if (mine) first = $6; next }
+      $1 == "NEXT" && mine && !said { print "NEXT\t" id "\t" $3 "\t" first ": " $4; said = 1 }
+      END { if (!said) print "NEXT\t" id "\tnone\tfinished" }'
+    printf '%s\n' "$records" | awk -F'\t' -v e="$epic" '$1 == "CARD" && $3 == e { print "TASK\t" $6 "\t" $4 "\t" $2 "\t" $5 }'
+  fi
+
+  file="$main_checkout/.se/epics/$epic.md"
+  if [ -n "$epic" ] && [ -f "$file" ]; then
+    board_epic_read "$file"
+    line=$title
+    for ((i = 0; i < ${#names[@]}; i++)); do
+      [ -z "$task" ] || [ "${names[$i]}" != "$task" ] || line=${lines[$i]:-$task}
+    done
+    board_emit TITLE "$line"
+    awk '
+      { sub(/\r$/, "") }
+      /^## Tasks/ { skip = 1; next }
+      /^## / { skip = 0 }
+      skip { next }
+      !titled && /^# / { titled = 1; next }
+      tolower($0) ~ /^prioriti[sz]ed:[ \t]*[^ \t]/ { next }
+      # One empty record marks where a paragraph ends; the page needs to know.
+      !/[^[:space:]]/ { if (n) gap = 1; next }
+      n < 60 { if (gap) print "IDEA\t"; gap = 0; n++; gsub(/\t/, " "); print "IDEA\t" $0 }' "$file"
+  else
+    board_emit TITLE "$name"
+  fi
+  [ -n "$name" ] || return 0
+
+  b=$(board_branch_of "$name")
+  [ -z "$b" ] || p=$(board_checkout "$b")
+  # The plan being worked from, else the one filed when the work was finished.
+  [ -z "$b" ] || plan=$(board_plan "$b" "$p")
+  for n in "worktree-$name" "feature/$name" "$name"; do
+    for f in "${n//\//-}" "${n//[^A-Za-z0-9._-]/-}"; do
+      [ -n "$plan" ] || plan=$(git -C "$main_checkout" cat-file -p "$baseref:docs/plan/archive/$f.md" 2>/dev/null)
+    done
+  done
+  if [ -n "$plan" ]; then
+    while IFS=$'\t' read -r w d a title; do
+      [ -z "$w" ] || board_emit WAVE "$found_id" "$w" "$d" "$a" ${title:+"$title"}
+    done <<< "$(printf '%s\n' "$plan" | board_plan_waves)"
+    # A step in no wave has an empty wave field: 0 is a wave of its own.
+    printf '%s\n' "$plan" | awk "$board_wave_awk"'
+      { w = wave_of($0) }
+      /^## / {
+        wave = ""; sec = ""; gap = 0
+        if ($0 ~ /^## Test plan[[:space:]]*$/) sec = "test"
+        if ($0 ~ /^## Files( touched)?[[:space:]]*$/) sec = "files"
+        if (tolower($0) ~ /^## in plain words[[:space:]]*$/) sec = "plain"
+        if (w == "") next
+      }
+      w != "" { wave = w; next }
+      /^[[:space:]]*- \[[ x]\]/ {
+        text = $0
+        mark = ($0 ~ /^[[:space:]]*- \[x\]/) ? "x" : "-"
+        sub(/^[[:space:]]*- \[[ x]\][[:space:]]*/, "", text)
+        gsub(/\t/, " ", text)
+        print "STEP\t" wave "\t" mark "\t" text
+        next
+      }
+      sec != "" && !/[^[:space:]]/ { gap = 1; next }
+      # np, nf and nt count the lines with words, which the cap is on; lp, lf and lt the records.
+      sec == "plain" && np < 12 { gsub(/\t/, " "); if (gap && np) plain[++lp] = ""; plain[++lp] = $0; np++; gap = 0 }
+      sec == "files" && nf < 40 { gsub(/\t/, " "); if (gap && nf) files[++lf] = ""; files[++lf] = $0; nf++; gap = 0 }
+      sec == "test" && nt < 120 { gsub(/\t/, " "); if (gap && nt) tests[++lt] = ""; tests[++lt] = $0; nt++; gap = 0 }
+      END {
+        for (i = 1; i <= lp; i++) print "PLAIN\t" plain[i]
+        for (i = 1; i <= lf; i++) print "FILES\t" files[i]
+        for (i = 1; i <= lt; i++) print "TEST\t" tests[i]
+      }'
+  fi
+
+  # The pull request: an open one first, else the one that merged.
+  if [ -n "$b" ]; then set -- "$b"; else set -- "worktree-$name" "feature/$name" "$name"; fi
+  num=$(board_pr OPEN "" "$@") state=OPEN
+  [ -n "$num" ] || num=$(board_pr MERGED "" "$@") state=MERGED
+  web=$(board_web)
+  [ -z "$num" ] || board_emit PR "$num" "$state" "${web:+$web/pull/$num}"
+  if [ -n "$web" ]; then
+    if [ -n "$b" ] && git -C "$main_checkout" rev-parse -q --verify "refs/remotes/origin/$b" >/dev/null 2>&1; then
+      board_emit LINK "$web/blob/$b/"
+    elif [ -n "$num" ] && [ "$state" = MERGED ]; then
+      board_emit LINK "$web/blob/$base/"
+    fi
+  fi
+
+  # What the work changed: the branch and its checkout while they exist, the
+  # merged pull request's own list after that.
+  if [ -n "$b" ]; then
+    fork=$(git -C "$main_checkout" merge-base "$baseref" "refs/heads/$b" 2>/dev/null)
+    changed=$({
+      [ -z "$fork" ] || git -C "$main_checkout" diff --name-only --no-renames "$fork" "refs/heads/$b"
+      [ -z "$p" ] || git -C "$p" status --porcelain --no-renames --untracked-files=all | sed 's/^...//'
+    } 2>/dev/null | sort -u)
+  fi
+  if [ -z "$changed" ] && [ -n "$num" ]; then
+    changed=$(cd "$main_checkout" && gh pr view "$num" --json files --jq '.files[].path' </dev/null 2>/dev/null)
+  fi
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    case "$path" in
+      docs/decisions/[Rr][Ee][Aa][Dd][Mm][Ee].md) ;;
+      docs/decisions/*.md)
+        text=$(board_file_text "$path" "$b" "$p") || continue
+        title=$(printf '%s\n' "$text" | sed -n 's/^##* *//p' | head -1 | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2} *(—|–|-) *//')
+        board_emit DECISION "$path" "${title:-$path}"
+        printf '%s\n' "$text" | awk -v p="$path" '
+          !titled && /^#/ { titled = 1; next }
+          !/[^[:space:]]/ { if (n) gap = 1; next }
+          n < 40 { if (gap) print "DTEXT\t" p "\t"; gap = 0; n++; gsub(/\t/, " "); print "DTEXT\t" p "\t" $0 }'
+        ;;
+      docs/architecture/*) board_emit DOC "$path" ;;
+      *) ! is_test_file "$path" || board_emit TESTFILE "$path" ;;
+    esac
+  done <<< "$changed"
+}
+
+# The text view of one card, printed from its records so the two cannot disagree.
+board_card_view() { # card records
+  printf '%s\n' "$1" | awk -F'\t' '
+    function words(c) {
+      if (c == "idea") return "Idea"
+      if (c == "prioritised") return "Prioritised"
+      if (c == "ready") return "Engineering ready"
+      if (c == "progress") return "In progress"
+      if (c == "review") return "In review"
+      if (c == "done") return "Done"
+      return note
+    }
+    function state(d, a) { return d == a ? "done" : (d != 0 ? "in progress" : "waiting") }
+    function heading(h) { print ""; print h }
+    $1 == "CARD" { col = $2; epic = $3; task = $4; note = $5; id = $6 }
+    $1 == "TITLE" { title = $2 }
+    $1 == "NEXT" { key = $3; step = $4 }
+    $1 == "SESSION" { sid = $3; spath = $4 }
+    $1 == "PLAIN" && $2 != "" { plain[++nl] = $2 }
+    $1 == "IDEA" && $2 != "" { idea[++ni] = $2 }
+    $1 == "TASK" { tasks[++nk] = $2 "  " $3 "  " $4 ($5 != "" ? "  " $5 : "") }
+    $1 == "WAVE" { wn[++nw] = $3; wd[$3] = $4; wa[$3] = $5; wt[$3] = $6 }
+    $1 == "STEP" { ns++; sw[ns] = $2; sm[ns] = $3; st[ns] = $4; if ($2 == "") loose++ }
+    $1 == "FILES" && $2 != "" { files[++nf] = $2 }
+    $1 == "TEST" && $2 != "" { tests[++nt] = $2 }
+    $1 == "DECISION" { dp[++nd] = $2; dt[$2] = $3 }
+    $1 == "DTEXT" && $3 != "" { dx[$2] = dx[$2] "    " $3 "\n" }
+    $1 == "DOC" { docs[++no] = $2 }
+    $1 == "TESTFILE" { tf[++nx] = $2 }
+    $1 == "PR" { pr = $2 ", " tolower($3) ($4 != "" ? "  " $4 : "") }
+    END {
+      name = (epic != "" && task != "") ? epic " / " task : (epic != "" ? epic : task)
+      print (id != "" ? id " · " : "") name " · " words(col)
+      if (title != "") print title
+      if (col != "epic" && note != "" && note != title) print note
+      print "next: " step
+      if (key != "none" && key != "wait" && id != "") print "  in a session: work on " id
+      if (sid != "") {
+        # The line is pasted into a shell, so a path that is not one plain word is quoted.
+        if (spath !~ /^[A-Za-z0-9_.\/-]+$/) { gsub(/\047/, "\047\\\\\047\047", spath); spath = "\047" spath "\047" }
+        print "resume: cd " spath " && claude --resume " sid
+      }
+      if (nl) { heading("IN PLAIN WORDS"); for (i = 1; i <= nl; i++) print "  " plain[i] }
+      if (ni) { heading("IDEA"); for (i = 1; i <= ni; i++) print "  " idea[i] }
+      if (nk) { heading("TASKS"); for (i = 1; i <= nk; i++) print "  " tasks[i] }
+      if (nw) {
+        heading("WAVES")
+        for (i = 1; i <= nw; i++) {
+          w = wn[i]
+          print "  " id "." w "  wave " w "  " state(wd[w], wa[w]) "  " wd[w] " of " wa[w] (wt[w] != "" ? "  " wt[w] : "")
+          for (s = 1; s <= ns; s++) if (sw[s] == w) print "    [" (sm[s] == "x" ? "x" : " ") "] " st[s]
+        }
+      }
+      if (loose) {
+        heading("STEPS")
+        for (s = 1; s <= ns; s++) if (sw[s] == "") print "  [" (sm[s] == "x" ? "x" : " ") "] " st[s]
+      }
+      if (nf) { heading("FILES IN THE PLAN"); for (i = 1; i <= nf; i++) print "  " files[i] }
+      if (nt) { heading("TEST PLAN"); for (i = 1; i <= nt; i++) print "  " tests[i] }
+      if (nd) {
+        heading("DECISIONS")
+        for (i = 1; i <= nd; i++) { print "  " dt[dp[i]] "  (" dp[i] ")"; printf "%s", dx[dp[i]] }
+      }
+      if (no) { heading("ARCHITECTURE DOCS"); for (i = 1; i <= no; i++) print "  " docs[i] }
+      if (nx) { heading("TESTS"); for (i = 1; i <= nx; i++) print "  " tf[i] }
+      if (col != "epic") { heading("PULL REQUEST"); print "  " (pr != "" ? pr : "none yet") }
+    }'
+}
+
+cmd_board_card() { # [--records] card
+  local mode=view records detail prs
+  if [ "${1:-}" = "--records" ]; then mode=records; shift; fi
+  if [ $# -ne 1 ] || [ -z "$1" ]; then
+    echo "se board card: name a card (se board card <id>)" >&2
+    return 2
+  fi
+  board_prs_fetch
+  prs=$board_prs
+  records=$(board_records)
+  board_pre=$(board_prefix)
+  board_ids_load
+  board_find card "$1" "$records" || return 1
+  detail=$(board_card_records "$records")
+  if [ "$mode" = "records" ]; then printf '%s\n' "$detail"; else board_card_view "$detail"; fi
+}
+
+# The cards with a step waiting: work already started first, then Prioritised
+# in its order.
+cmd_board_next() {
+  if [ $# -gt 0 ]; then
+    echo "se board next: takes no argument" >&2
+    return 2
+  fi
+  board_records | awk -F'\t' '
+    $1 == "CARD" { n++; col[n] = $2; id[n] = $6; label[n] = ($3 != "" && $4 != "") ? $3 " / " $4 : ($3 != "" ? $3 : $4) }
+    $1 == "NEXT" { key[n] = $3; step[n] = $4 }
+    END {
+      split("review progress ready prioritised", order, " ")
+      words["review"] = "in review"; words["progress"] = "in progress"
+      words["ready"] = "engineering ready"; words["prioritised"] = "prioritised"
+      for (c = 1; c <= 4; c++) for (i = 1; i <= n; i++) {
+        if (col[i] != order[c] || key[i] == "wait" || key[i] == "none") continue
+        printf "%s  %-17s  %s  (%s)\n", id[i], words[col[i]], step[i], label[i]
+        shown++
+      }
+      if (!shown) print "nothing is waiting: prioritise an idea (se board prioritise <id>)"
+    }'
 }
 
 # --- sync: .se/ on a side branch ----------------------------------------------
@@ -3352,6 +4184,10 @@ cmd_board() {
     add) shift; cmd_board_add "$@"; return $? ;;
     prioritise|prioritize) shift; cmd_board_mark prioritise "$@"; return $? ;;
     deprioritise|deprioritize) shift; cmd_board_mark deprioritise "$@"; return $? ;;
+    prefix) shift; cmd_board_prefix "$@"; return $? ;;
+    rank) shift; cmd_board_rank "$@"; return $? ;;
+    card) shift; cmd_board_card "$@"; return $? ;;
+    next) shift; cmd_board_next "$@"; return $? ;;
   esac
   if [ "${1:-}" = "--records" ]; then mode=records; shift; fi
   if [ $# -gt 0 ]; then
