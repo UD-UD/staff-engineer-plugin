@@ -326,6 +326,352 @@ assert_eq "a change path is not readable" "$(status "$wbase/add")" "404"
 kill "$writer_pid" 2>/dev/null
 wait "$writer_pid" 2>/dev/null
 
+# --- ids, rank, waves, sessions and the card panel ---
+# Records are written with "~" for the tab `se` puts between fields.
+cdir="$tmpdir/cards"
+mkdir -p "$cdir/proj"
+cproj=$(cd "$cdir/proj" && pwd -P)
+tr '~' '\t' > "$cdir/all.records" <<EOF
+META~proj~$cproj~3~2
+CARD~idea~ship~~a rough one~SE-007~hand
+NEXT~SE-007~wait~nothing until you prioritise it
+CARD~prioritised~knowledge~~plan started~SE-004~work
+NEXT~SE-004~plan~write its test plan
+CARD~progress~board~drive~4 of 9 steps done~SE-002~work
+NEXT~SE-002~build~carry on with wave 2
+WAVE~SE-002~1~3~3
+WAVE~SE-002~2~1~2~The page works from cards
+SESSION~SE-002~1a2b3c4d-5e6f-7788~/Users/x/wt/drive
+CARD~review~cloud~thing~pull request 9~~work
+CARD~idea~old-idea~~five fields
+CARD~prioritised~old-next~~five fields
+CARD~ready~environments~agent-slices~five fields
+CARD~idea~old~task-idea~five fields
+ERROR~$cdir~could not be read
+EOF
+tr '~' '\t' > "$cdir/card.records" <<'EOF'
+CARD~progress~board~drive~4 of 9 steps done~SE-002~work
+NEXT~SE-002~build~carry on with wave 2
+SESSION~SE-002~1a2b3c4d-5e6f-7788~/Users/x/wt/drive
+TITLE~The board drives the work
+IDEA~Start work from a card.
+IDEA~A card shows everything.
+WAVE~SE-002~0~1~1
+WAVE~SE-002~1~2~2~Card ids, and one card per idea
+WAVE~SE-002~2~0~1
+STEP~~-~a loose step
+STEP~0~x~get ready
+STEP~1~x~a short id on every card
+STEP~1~x~ids on the page
+STEP~2~-~card panel
+FILES~- change `board/app.js`
+FILES~- create tests/x.sh
+TEST~The panel opens
+PR~31~OPEN~https://github.com/o/r/pull/31
+LINK~https://github.com/o/r/blob/worktree-drive/
+DECISION~docs/decisions/a.md~Cards get short ids
+DTEXT~docs/decisions/a.md~Names are long.
+DTEXT~docs/decisions/a.md~An id is given once.
+DECISION~docs/decisions/b.md~A wave is a sub-card
+DOC~docs/architecture/board.md
+TESTFILE~tests/test-se-board-cards.sh
+EOF
+tr '~' '\t' > "$cdir/epic.records" <<'EOF'
+CARD~epic~board~~2 tasks~SE-010~work
+NEXT~SE-010~none~finished
+TASK~SE-011~drive~done~merged
+TASK~SE-012~rank~ready~3 steps
+TITLE~The board
+PR~7~MERGED~
+EOF
+cat > "$cdir/se" <<'EOF'
+#!/bin/bash
+d=$(dirname "$0")
+if [ "$2" = "--all" ]; then echo read >> "$d/reads.log"; cat "$d/all.records"; exit 0; fi
+printf '%s|%s\n' "$*" "$(pwd -P)" >> "$d/calls.log"
+if [ -e "$d/refuse-$2" ]; then echo "noise" >&2; echo "se board $2: no card W-099 here (se board lists them)" >&2; exit 1; fi
+if [ "$2" = card ]; then
+  case "$4" in SE-010) f=epic ;; SE-020) f=shaped ;; SE-030) f=words ;; SE-031) f=unworded ;; SE-040) f=prose ;; SE-041) f=bracket ;; *) f=card ;; esac
+  cat "$d/$f.records"
+fi
+EOF
+chmod +x "$cdir/se"
+: > "$cdir/calls.log"
+: > "$cdir/reads.log"
+wport=$(freeport)
+wbase="http://127.0.0.1:$wport"
+fake=$cdir/se
+start "$wport" || cat "$tmpdir/server-$wport.out"
+fake=$fake_was
+cards_pid=$started_pid
+
+same_json() { # desc got-json want-json
+  local got want
+  got=$(printf '%s' "$2" | python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin), sort_keys=True))' 2>&1)
+  want=$(printf '%s' "$3" | python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin), sort_keys=True))' 2>&1)
+  assert_eq "$1" "$got" "$want"
+}
+calls() { cat "$cdir/calls.log"; }
+
+data=$(get "$wbase/data")
+c='d["projects"][0]["cards"]'
+assert_eq "/data carries each card's id and who set its column" \
+  "$(jget "$data" "','.join(x['id'] + ':' + x['by'] for x in $c)")" \
+  "SE-007:hand,SE-004:work,SE-002:work,:work,:hand,:hand,:work,:work"
+same_json "/data carries next, waves and session" "$(jget "$data" "__import__('json').dumps($c[2])")" \
+  '{"column": "progress", "epic": "board", "task": "drive", "note": "4 of 9 steps done", "id": "SE-002", "by": "work",
+    "next": {"key": "build", "text": "carry on with wave 2"},
+    "waves": [{"n": 1, "done": 3, "total": 3, "title": ""}, {"n": 2, "done": 1, "total": 2, "title": "The page works from cards"}],
+    "session": {"id": "1a2b3c4d-5e6f-7788", "path": "/Users/x/wt/drive"}}'
+same_json "an old five-field card still parses" "$(jget "$data" "__import__('json').dumps($c[4])")" \
+  '{"column": "idea", "epic": "old-idea", "task": "", "note": "five fields", "id": "", "by": "hand",
+    "next": null, "waves": [], "session": null}'
+same_json "a card gets only its own lines" "$(jget "$data" "__import__('json').dumps([$c[1]['next'], $c[1]['waves'], $c[1]['session']])")" \
+  '[{"key": "plan", "text": "write its test plan"}, [], null]'
+
+enc() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
+qproj=$(enc "$cproj")
+card=$(get "$wbase/card?project=$qproj&id=SE-002")
+assert_eq "se is asked for that card inside its project" "$(calls)" "board card --records SE-002|$cproj"
+want_card='{"id": "SE-002", "column": "progress", "epic": "board", "task": "drive", "note": "4 of 9 steps done", "by": "work",
+  "title": "The board drives the work",
+  "next": {"key": "build", "text": "carry on with wave 2"},
+  "session": {"id": "1a2b3c4d-5e6f-7788", "path": "/Users/x/wt/drive"},
+  "idea": [{"kind": "text", "text": "Start work from a card. A card shows everything."}],
+  "tasks": [],
+  "waves": [
+    {"n": 0, "done": 1, "total": 1, "title": "", "steps": [{"done": true, "text": "get ready", "verify": "", "note": ""}]},
+    {"n": 1, "done": 2, "total": 2, "title": "Card ids, and one card per idea", "steps": [{"done": true, "text": "a short id on every card", "verify": "", "note": ""}, {"done": true, "text": "ids on the page", "verify": "", "note": ""}]},
+    {"n": 2, "done": 0, "total": 1, "title": "", "steps": [{"done": false, "text": "card panel", "verify": "", "note": ""}]}],
+  "steps": [{"done": false, "text": "a loose step", "verify": "", "note": ""}],
+  "plain": [], "checks": [],
+  "files": [{"path": "board/app.js", "kind": "changed"}, {"path": "tests/x.sh", "kind": "new"}],
+  "filesText": [{"kind": "list", "items": ["change `board/app.js`", "create tests/x.sh"]}],
+  "tests": [{"kind": "text", "text": "The panel opens"}],
+  "decisions": [
+    {"path": "docs/decisions/a.md", "title": "Cards get short ids", "text": [{"kind": "text", "text": "Names are long. An id is given once."}]},
+    {"path": "docs/decisions/b.md", "title": "A wave is a sub-card", "text": []}],
+  "docs": ["docs/architecture/board.md"],
+  "testFiles": ["tests/test-se-board-cards.sh"],
+  "pr": {"number": 31, "state": "OPEN", "url": "https://github.com/o/r/pull/31"},
+  "link": "https://github.com/o/r/blob/worktree-drive/"}'
+same_json "/card maps every record" "$card" "$want_card"
+same_json "/card of an epic lists its tasks; what is absent stays empty" "$(get "$wbase/card?project=$qproj&id=SE-010")" \
+  '{"id": "SE-010", "column": "epic", "epic": "board", "task": "", "note": "2 tasks", "by": "work", "title": "The board",
+    "next": {"key": "none", "text": "finished"}, "session": null, "idea": [],
+    "tasks": [{"id": "SE-011", "task": "drive", "column": "done", "note": "merged"}, {"id": "SE-012", "task": "rank", "column": "ready", "note": "3 steps"}],
+    "waves": [], "steps": [], "plain": [], "checks": [], "files": [], "filesText": [], "tests": [], "decisions": [], "docs": [], "testFiles": [],
+    "pr": {"number": 7, "state": "MERGED", "url": ""}, "link": null}'
+
+
+# The panel gets paragraphs, lists and the parts of a step, not source lines.
+tr '~' '\t' > "$cdir/shaped.records" <<'EOF'
+CARD~progress~board~shape~1 of 3 steps done~SE-020~work
+WAVE~SE-020~1~1~2
+STEP~1~x~1. (built 2026-12-29, suite 1004 → 1053 (all green)) se board prints one project → verify: a task lands -> verify: once
+STEP~1~-~2. card panel
+STEP~~-~(never closed (half a pair ->  verify:  b
+STEP~~-~say (why) later
+FILES~| Path | Create / change | Why |
+FILES~|------|:---------------:|-----|
+FILES~| scripts/se | change | board verb |
+FILES~  | board/app.js |  | the page |
+TEST~A paragraph wrapped by hand
+TEST~at a narrow width.
+TEST~
+TEST~The second paragraph.
+TEST~- an item that runs on
+TEST~  onto a second line
+TEST~* another item
+TEST~
+TEST~10. an item after a gap
+TEST~
+TEST~Words after the list.
+DECISION~docs/decisions/c.md~Shaped
+DTEXT~docs/decisions/c.md~**Decided.** One thing
+DTEXT~docs/decisions/c.md~and `no_other`.
+DTEXT~docs/decisions/c.md~**Why.** Because.
+DTEXT~docs/decisions/c.md~### What it costs
+DTEXT~docs/decisions/c.md~Little.
+EOF
+shaped=$(get "$wbase/card?project=$qproj&id=SE-020")
+shaped_part() { jget "$shaped" "__import__('json').dumps(d$1)"; }
+same_json "a table gives one item per row, without its header" "$(shaped_part "['filesText']")" \
+  '[{"kind": "list", "items": ["scripts/se · change · board verb", "board/app.js · the page"]}]'
+same_json "wrapped lines join, gaps split, and a list runs over a gap" "$(shaped_part "['tests']")" \
+  '[{"kind": "text", "text": "A paragraph wrapped by hand at a narrow width."},
+    {"kind": "text", "text": "The second paragraph."},
+    {"kind": "list", "items": ["an item that runs on onto a second line", "another item", "an item after a gap"]},
+    {"kind": "text", "text": "Words after the list."}]'
+same_json "a bold label and a heading start their own paragraphs" "$(shaped_part "['decisions'][0]['text']")" \
+  '[{"kind": "text", "text": "**Decided.** One thing and `no_other`."},
+    {"kind": "text", "text": "**Why.** Because."},
+    {"kind": "text", "text": "**What it costs**"},
+    {"kind": "text", "text": "Little."}]'
+same_json "a step gives up its note and its verify clause" "$(shaped_part "['waves'][0]['steps']")" \
+  '[{"done": true, "text": "1. se board prints one project", "note": "built 2026-12-29, suite 1004 → 1053 (all green)",
+     "verify": "a task lands -> verify: once"},
+    {"done": false, "text": "2. card panel", "note": "", "verify": ""}]'
+same_json "unbalanced or later parentheses are no note" "$(shaped_part "['steps']")" \
+  '[{"done": false, "text": "(never closed (half a pair", "note": "", "verify": "b"},
+    {"done": false, "text": "say (why) later", "note": "", "verify": ""}]'
+
+# The owner's reading of a plan: its plain words, its checks, its files by name.
+tr '~' '\t' > "$cdir/words.records" <<'EOF'
+CARD~ready~board~words~3 steps~SE-030~work
+PLAIN~You will see what changes.
+PLAIN~Nothing else does.
+PLAIN~
+PLAIN~The card will say so.
+TEST~Level: through the command line.
+TEST~- An idea is still there
+TEST~  after a restart.
+TEST~  - how: restart the server
+TEST~    against a fixture
+TEST~  more of the how
+TEST~* The card says **what** changes.
+TEST~Prose between the items.
+TEST~  indented after prose
+TEST~10. Nothing is lost.
+TEST~
+TEST~## A heading
+TEST~| not | a check |
+FILES~| File | Change | Why |
+FILES~|------|--------|-----|
+FILES~| scripts/se | change | board verb: view |
+FILES~| `board/a.js`, board/b.css, README.md. | create | a new page |
+FILES~| docs/decisions/2026-12-29-*.md | create (3) | the decisions |
+FILES~
+FILES~- `floor.sh` (create): lays the tiles.
+FILES~- change `board/app.js`
+FILES~- src/app.js: change the handler
+FILES~- `lib/c.py` — edited, so that it can create cards
+FILES~- lib/d.py: the reader, e.g. of records
+FILES~- floor.sh (change): again
+FILES~
+FILES~Prose about other/things.py that is no row.
+EOF
+words=$(get "$wbase/card?project=$qproj&id=SE-030")
+words_part() { jget "$words" "__import__('json').dumps(d$1)"; }
+same_json "/card shapes the plain words" "$(words_part "['plain']")" \
+  '[{"kind": "text", "text": "You will see what changes. Nothing else does."},
+    {"kind": "text", "text": "The card will say so."}]'
+same_json "/card gives each top-level item as a check, without the how-to" "$(words_part "['checks']")" \
+  '["An idea is still there after a restart.", "The card says **what** changes.", "Nothing is lost."]'
+same_json "/card gives each file by name, new or changed" "$(words_part "['files']")" \
+  '[{"path": "scripts/se", "kind": "changed"},
+    {"path": "board/a.js", "kind": "new"}, {"path": "board/b.css", "kind": "new"}, {"path": "README.md", "kind": "new"},
+    {"path": "docs/decisions/2026-12-29-*.md", "kind": "new"},
+    {"path": "floor.sh", "kind": "new"},
+    {"path": "board/app.js", "kind": "changed"},
+    {"path": "src/app.js", "kind": "changed"},
+    {"path": "lib/c.py", "kind": "changed"},
+    {"path": "lib/d.py", "kind": ""}]'
+tr '~' '\t' > "$cdir/unworded.records" <<'EOF'
+CARD~ready~board~older~3 steps~SE-031~work
+TEST~- An item of an older plan.
+EOF
+assert_eq "/card: a plan without plain words has no checks" \
+  "$(jget "$(get "$wbase/card?project=$qproj&id=SE-031")" "[d['checks'], d['plain'], len(d['tests'])]")" "[[], [], 1]"
+
+# A files section written as prose: its backticked paths are the files.
+tr '~' '\t' > "$cdir/prose.records" <<'EOF'
+CARD~ready~board~prose~3 steps~SE-040~work
+FILES~`PRINCIPLES.md`, `skills/plan/SKILL.md`, `agents/explainer.md`,
+FILES~`agents/builder.md`, `agents/inquisitor.md` (cases-only mode),
+FILES~`agents/staff-reviewer.md` and `skills/review/SKILL.md` (one line each),
+FILES~`agents/peer.md` (new), `skills/pr/SKILL.md`, `skills/check-sins/SKILL.md`
+FILES~(cases mode), `skills/setup/SKILL.md` (where the folder lives; `facts` makes
+FILES~it and its ignore entry), `scripts/se` (`cases`), `scripts/facts` (new; the
+FILES~hook is its `hook` verb, so there is no separate hook script),
+FILES~`hooks/hooks.json`, `tests/`, `README.md`, `CHANGELOG.md`, `docs/decisions/`.
+EOF
+same_json "/card reads the files of a prose section from its backticks" \
+  "$(jget "$(get "$wbase/card?project=$qproj&id=SE-040")" "__import__('json').dumps(d['files'])")" \
+  '[{"path": "PRINCIPLES.md", "kind": ""}, {"path": "skills/plan/SKILL.md", "kind": ""},
+    {"path": "agents/explainer.md", "kind": ""}, {"path": "agents/builder.md", "kind": ""},
+    {"path": "agents/inquisitor.md", "kind": ""}, {"path": "agents/staff-reviewer.md", "kind": ""},
+    {"path": "skills/review/SKILL.md", "kind": ""}, {"path": "agents/peer.md", "kind": "new"},
+    {"path": "skills/pr/SKILL.md", "kind": ""}, {"path": "skills/check-sins/SKILL.md", "kind": ""},
+    {"path": "skills/setup/SKILL.md", "kind": ""}, {"path": "scripts/se", "kind": ""},
+    {"path": "scripts/facts", "kind": "new"}, {"path": "hooks/hooks.json", "kind": ""},
+    {"path": "tests/", "kind": ""}, {"path": "README.md", "kind": ""},
+    {"path": "CHANGELOG.md", "kind": ""}, {"path": "docs/decisions/", "kind": ""}]'
+tr '~' '\t' > "$cdir/bracket.records" <<'EOF'
+CARD~ready~board~bracket~3 steps~SE-041~work
+FILES~The reader in `lib/c.py`(changed) and `lib/d.py` (the new one).
+EOF
+bracket=$(get "$wbase/card?project=$qproj&id=SE-041")
+same_json "/card: a (changed) bracket marks its file, another first word marks nothing" \
+  "$(jget "$bracket" "__import__('json').dumps(d['files'])")" \
+  '[{"path": "lib/c.py", "kind": "changed"}, {"path": "lib/d.py", "kind": ""}]'
+
+: > "$cdir/calls.log"
+asked() { get -w ' %{http_code}' "$wbase/card?$1"; }
+assert_eq "/card: an unlisted folder is refused" "$(asked "project=$(enc "$home")&id=SE-002")" '{"error": "unknown project"} 400'
+assert_eq "/card: an unreadable project is refused" "$(asked "project=$(enc "$cdir")&id=SE-002")" '{"error": "unknown project"} 400'
+assert_eq "/card: no project is refused" "$(asked "id=SE-002")" '{"error": "unknown project"} 400'
+long_id=SE-$(printf '1%.0s' $(seq 197))
+for bad in "..%2Fx" "SE-1%3Bls" "" "$long_id" "SE-1%0A" "--all"; do
+  assert_eq "/card: id '${bad:0:12}' is refused" "$(asked "project=$qproj&id=$bad")" '{"error": "not a card id"} 400'
+done
+assert_eq "/card: a foreign Host is refused" "$(status -H 'Host: evil.example' "$wbase/card?project=$qproj&id=SE-002")" "403"
+assert_eq "none of those ran se" "$(calls)" ""
+: > "$cdir/refuse-card"
+assert_eq "/card: what se says comes back" "$(asked "project=$qproj&id=W-099")" \
+  '{"error": "se board card: no card W-099 here (se board lists them)"} 400'
+rm "$cdir/refuse-card"
+assert_eq "a query on another path changes nothing" "$(status "$wbase/data?x=1")" "200"
+
+: > "$cdir/calls.log"
+rank="{\"project\": \"$cproj\", \"id\": \"SE-004\", \"place\": 2}"
+posted "/rank: another site's page is refused" '403 {"error": "wrong origin"}' /rank "$rank" "http://evil.example"
+posted "/rank: a form post is refused" '415 {"error": "send JSON"}' /rank "$rank" "$wbase" "text/plain"
+posted "/rank: an unlisted project is refused" "$unknown" /rank "{\"project\": \"$home\", \"id\": \"SE-004\", \"place\": 2}"
+placed='400 {"error": "a place is a number from 1 to 999"}'
+for bad in 0 1000 '"2"' true 1.5 null; do
+  posted "/rank: place $bad is refused" "$placed" /rank "{\"project\": \"$cproj\", \"id\": \"SE-004\", \"place\": $bad}"
+done
+posted "/rank: no place is refused" "$placed" /rank "{\"project\": \"$cproj\", \"id\": \"SE-004\"}"
+for bad in '"../x"' '"SE-1;ls"' '""' 7 "\"$long_id\""; do
+  posted "/rank: id ${bad:0:12} is refused" '400 {"error": "not a card id"}' /rank "{\"project\": \"$cproj\", \"id\": $bad, \"place\": 1}"
+done
+assert_eq "no refused rank ran se" "$(calls)" ""
+
+get "$wbase/data" >/dev/null
+before=$(wc -l < "$cdir/reads.log" | tr -d ' ')
+posted "/rank is accepted" "$done_ok" /rank "$rank"
+assert_eq "se ranks it inside that project" "$(calls)" "board rank SE-004 2|$cproj"
+get "$wbase/data" >/dev/null
+assert_eq "the read after a rank is a fresh one" "$(wc -l < "$cdir/reads.log" | tr -d ' ')" "$((before + 1))"
+: > "$cdir/refuse-rank"
+posted "/rank: what se refuses comes back" '400 {"error": "se board rank: no card W-099 here (se board lists them)"}' /rank "$rank"
+rm "$cdir/refuse-rank"
+
+: > "$cdir/calls.log"
+posted "a move with a place is accepted" "$done_ok" /move "{\"project\": \"$cproj\", \"epic\": \"ship\", \"to\": \"prioritised\", \"place\": 3}"
+assert_eq "se prioritises, then ranks" "$(calls)" "board prioritise ship|$cproj
+board rank ship 3|$cproj"
+: > "$cdir/calls.log"
+posted "a move without a place is accepted" "$done_ok" /move "{\"project\": \"$cproj\", \"epic\": \"ship\", \"to\": \"prioritised\"}"
+assert_eq "and only prioritises" "$(calls)" "board prioritise ship|$cproj"
+: > "$cdir/calls.log"
+posted "a move back to Idea ignores a place" "$done_ok" /move "{\"project\": \"$cproj\", \"epic\": \"ship\", \"to\": \"idea\", \"place\": 1}"
+assert_eq "and only deprioritises" "$(calls)" "board deprioritise ship|$cproj"
+: > "$cdir/calls.log"
+posted "a move with a bad place is refused" "$placed" /move "{\"project\": \"$cproj\", \"epic\": \"ship\", \"to\": \"prioritised\", \"place\": 0}"
+assert_eq "before anything is moved" "$(calls)" ""
+: > "$cdir/refuse-rank"
+get "$wbase/data" >/dev/null
+before=$(wc -l < "$cdir/reads.log" | tr -d ' ')
+posted "a failed rank after a move says why" '400 {"error": "se board rank: no card W-099 here (se board lists them)"}' \
+  /move "{\"project\": \"$cproj\", \"epic\": \"ship\", \"to\": \"prioritised\", \"place\": 3}"
+get "$wbase/data" >/dev/null
+assert_eq "and the move that did happen shows" "$(wc -l < "$cdir/reads.log" | tr -d ' ')" "$((before + 1))"
+rm "$cdir/refuse-rank"
+kill "$cards_pid" 2>/dev/null
+wait "$cards_pid" 2>/dev/null
+
 # --- the stream is how an open page is counted ---
 curl -s -N "$base/events" > "$tmpdir/events.out" 2>/dev/null &
 watcher=$!

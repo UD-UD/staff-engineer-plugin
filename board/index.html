@@ -17,7 +17,7 @@
 <p id="empty" hidden>No projects yet. Run se inside a repository to add it.</p>
 <main id="board" hidden>
   <section data-column="idea"><h2>Idea <span class="count"></span><button id="add-open" type="button" aria-label="Add an idea" title="Add an idea" hidden>+</button></h2><div class="cards"></div></section>
-  <section data-column="prioritised"><h2>Prioritised <span class="count"></span></h2><div class="cards"></div></section>
+  <section data-column="prioritised"><h2>Prioritised <span class="count"></span></h2><p class="hint">Top is first. Drag a card, or use its arrows.</p><div class="cards"></div></section>
   <section data-column="ready"><h2>Engineering ready <span class="count"></span></h2><div class="cards"></div></section>
   <section data-column="progress"><h2>In progress <span class="count"></span></h2><div class="cards"></div></section>
   <section data-column="review"><h2>In review <span class="count"></span></h2><div class="cards"></div></section>
@@ -39,6 +39,14 @@
       <button type="submit" id="add-save">Add idea</button>
     </div>
   </form>
+</dialog>
+<dialog id="card" aria-label="Card details">
+  <div class="card-bar">
+    <span id="card-id" class="id"></span>
+    <span id="card-column"></span>
+    <button type="button" id="card-close" aria-label="Close"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"></path></svg></button>
+  </div>
+  <div id="card-body"></div>
 </dialog>
 </body>
 </html>
