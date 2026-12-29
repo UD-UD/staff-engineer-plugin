@@ -297,8 +297,8 @@ confirm; an item that stops being true is closed, never deleted.
 | `list` | Every item, one line each |
 | `add` | Writes a proposed item (a candidate); refuses one without evidence |
 | `confirm <id>` / `close <id>` / `reopen <id>` | Your word, recorded |
-| `guard <id>` | Points a behaviour at the test that guards it now |
-| `check` | Exit 1 when the branch removed the test that guards a confirmed behaviour; a guard the branch never had is only listed |
+| `guard <id>` | Points a behaviour at the test that guards it now; `--keep` leaves the guards that are still there in place |
+| `check` | Exit 1 when the branch removed the test that guards a confirmed behaviour, or the base branch already lost it; a guard neither ever had is only listed |
 
 Nothing from it loads at session start. Agents get an item when they plan a
 change to its files and the first time they read or edit one of them, with
@@ -532,13 +532,22 @@ First draft, evolving fast. Honest edges:
 - The knowledge base is git-ignored, so it is missing from cloud sessions
   and other clones, and a full `git clean -x` deletes it. Its only history
   is what each item's own file keeps.
+- A knowledge folder that git tracks is never shown to agents: it came with
+  the repository, so its items are not your word. Committing anything under
+  `.se/`, or adding it as a submodule, therefore turns the hook off for that
+  project. The
+  `facts` commands still read such a folder when you run them yourself.
 - One folder is shared by every worktree, so an item confirmed during
   unfinished work is seen by every branch at once.
 - Reviewers are kept away from the knowledge base and the case lists by a
-  hook that refuses the read, plus an instruction. The hook sees only a
-  shell command's text, so a broad command (`cat docs/plan/*.md`, a search
-  of the whole repo) can still reach a case list.
-- `se cases` takes a test file to be one with `test` or `spec` in its path
+  hook that refuses the read, and refuses `facts` and `se cases`, plus an
+  instruction. The hook sees only a shell command's text, so a broad
+  command (`cat docs/plan/*.md`, a search of the whole repo) can still
+  reach a case list, and so can a script that runs `facts` for them. A
+  reviewer of se itself cannot run `facts` by hand; it runs the tests.
+- `se cases` never counts a file under `docs/` or in a build service's own
+  folder (`.github/`, `.gitlab/`, `.circleci/`, `.buildkite/`). Otherwise it
+  takes a test file to be one with `test` or `spec` in its path
   (`tests/x.sh`, `x.test.ts`, `x_test.go`, `XTest.java`). A project that
   names its tests another way, or keeps them inside its source files, gets
   every case reported as untested.

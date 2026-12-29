@@ -86,7 +86,9 @@ Each case is named, by its id, in the test that proves it.
 - C9.18 guard replaces a confirmed behaviour's guards, keeps the old ones in history, and refuses a guard that does not exist, a pitfall, a candidate and a closed item
 - C9.19 the checkout a file belongs to is found from the file itself: a session standing in the main checkout that edits a file inside a worktree is shown that file's items
 - C9.20 a shell command that names a file with confirmed items, as a word or after > or >>, shows them once, as a Read of that file would; a command that names no existing file costs no git call
-- C9.21 the hook never prunes or writes through a link: a seen-state folder that is a link is left alone, only files the hook made are pruned, and a store reached through a link out of the checkout is ignored by the hook and refused by the commands
+- C9.21 the hook never prunes or writes through a link: a seen-state folder that is a link is left alone, only files the hook made are pruned, a record that is a link is neither pruned nor written through, and a store reached through a link out of the checkout is ignored by the hook and refused by the commands
+- C9.22 a store that git tracks, under any spelling of its name's case, as files or as a submodule at .se, and whatever git's pathspec settings are, came with the repository and is not the owner's word: the hook shows nothing from it, in a clone, in the repository that committed it or in a worktree of it, and writes no seen-state there; the same store no longer tracked is shown, and a store FACTS_DIR names is shown as before
+- C9.23 for the two reviewer agent types a Bash command that runs facts, or se cases, is denied, by any path, behind an assignment, a wrapper such as env, timeout, xargs or eval with its options, a shell keyword such as if or do, any shell or any python, and inside $( ), backticks or a subshell; a command that only reads, names or searches for those words, quoted or not, is not denied, and nobody else is denied
 
 ## Step 10
 - C10.1 the pr step runs se cases and facts check and opens no pull request while either exits non-zero
@@ -130,3 +132,10 @@ Each case is named, by its id, in the test that proves it.
 - C12.24 an absolute about or guards path that lands outside the checkout once made relative (a path starting with ..) is refused, as on macOS when the folder's letter case differs
 - C12.25 a guard reached through a linked folder that the branch added and then deleted still counts as removed
 - C12.26 the fd -E rule covers only the fd command itself, and the hook also lets through a glued -g'!x', find -not -iname, find -path X -prune and --exclude-dir
+- C12.27 facts check fails on a guard that was on the base branch and was removed there, on that branch or on any later one, and names the commit; a file or a text the base branch never had, has again, or dropped before the item was recorded stays a note
+- C12.28 facts guard --keep keeps the guards facts check does not fail (still in this checkout, or only ever in another worktree), drops the ones the branch removed or the base branch lost, also when run from a linked worktree whose main checkout still has the test, says what it dropped, and refuses to guess when a guard is missing and there is no base branch to compare with, and adds the named ones once; without it the list is replaced; the pr step uses it for a peer's still-guarded ruling
+- C12.29 se cases loads no code from the repository it checks or from PYTHONPATH
+- C12.30 se cases exits 2 on any list line under a step that is not a case line, with or without an id
+- C12.31 a file in a build service's own folder (.github, .gitlab, .circleci, .buildkite) is never a test file
+- C12.32 a relative about or guards path given to facts add or facts guard is read from the current folder and stored from the top of the checkout, as facts about reads it; one that leaves the checkout is refused
+- C12.33 without python3 the wired hook command does nothing and exits 0; with it, the hook runs

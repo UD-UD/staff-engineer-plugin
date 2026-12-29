@@ -332,6 +332,33 @@ malformed cases file.
   files the hook made are pruned, and a store reached through a link that
   leaves the checkout is ignored by the hook and refused by the commands
   (`FACTS_DIR` still names a store anywhere).
+- After two more findings: the hook shows nothing from a store that git
+  tracks, since a cloned repository could ship one and have its items read
+  as the owner's word, and it writes no seen-state there. The two reviewer
+  agent types are also refused a shell command that runs `facts` or
+  `se cases`, by any path, behind `env`, a shell or an interpreter, and
+  inside `$( )`, backticks or a subshell.
+- Six smaller findings after that: `facts check` fails on a guard that the
+  base branch once had and lost (JSON key `lost_on_base`, with the commit),
+  and the pr step takes it to the owner, not to a peer; `facts guard --keep`
+  leaves intact guards in place, and the pr step uses it; `se cases` runs
+  `python3 -I`, stops on any list line under a step that is not a case, and
+  never counts a file in a build service's folder; a relative `--about` or
+  `--guards` path is read from the current folder, as `facts about` reads
+  it; the wired hook does nothing when there is no `python3`.
+- A round on those fixes: the tracked-store test matches any case of the
+  folder's name; `guard --keep` judges each guard as `check` does, from the
+  checkout it runs in, so it works from a linked worktree; the reviewer rule
+  knows wrappers with their options (`env -u`, `timeout 5`, `dash -c`, any
+  `python*`) and no longer reads quoted text as a command; a guard the base
+  branch has again is a note, not a loss.
+- One more round: the tracked-store test asks git about `.se` itself, so a
+  store shipped as a submodule counts, and it no longer depends on git's
+  pathspec settings; the reviewer rule also knows `eval`, shell keywords,
+  `-euo` clusters and a second command inside `$( )`; a test file the base
+  branch dropped before the item was recorded is not a lost guard;
+  `guard --keep` says what it dropped and refuses to guess with no base
+  branch; three tests that could not fail now can.
 - Creating the store adds `.se/` to the main checkout's `.git/info/exclude`
   when `.se` is not already ignored, so no commit is needed.
 - The cases file also carries a `## What already exists` section (one line

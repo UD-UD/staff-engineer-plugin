@@ -11,15 +11,20 @@ release first.
 - `facts`, a knowledge base for each project: one small file per confirmed
   pitfall or behaviour in `.se/knowledge/`, a git-ignored folder in the main
   checkout that every worktree shares. Verbs: `about`, `list`, `add`,
-  `confirm`, `close`, `reopen`, `guard`, `check`. `check` fails only for a
-  guarding test the branch itself removed. No item without evidence;
-  agents only propose; a closed item stays on file.
+  `confirm`, `close`, `reopen`, `guard`, `check`. `check` fails for a
+  guarding test the branch itself removed, or one the base branch had and
+  lost; a test that only another worktree has is a note. `guard --keep`
+  leaves in place the guards `check` does not fail. A relative path is read
+  from the current folder. No item without evidence; agents only propose; a
+  closed item stays on file.
 - A hook shows an agent what is on record for a file the first time it reads
   or edits it, with the edit tools or a shell command that names the file,
-  once per file. Nothing is added to session start.
+  once per file. Nothing is added to session start, and nothing is shown
+  from a knowledge folder that git tracks: it came with the repository.
 - `se cases`: exits 1 when a case in `docs/plan/<branch>.cases.md` is not
-  named on a line the branch added to a test file, and 2 on a case line it
-  cannot read.
+  named on a line the branch added to a test file, and 2 on a list line
+  under a step that is not a case. A file under `docs/` or a build service's
+  folder (`.github/` and the like) never counts as a test.
 - Case lists. A plan gets a cases file beside it: a short list per step of
   the bad inputs, unusual states, failures and environments that must hold.
   A builder writes a failing test for each before the code.
@@ -40,8 +45,8 @@ release first.
 - `/se:pr` runs `se cases` and `facts check` before a pull request, and
   offers what the review found as pitfalls for the owner to confirm.
 - Reviewers are told to leave the knowledge base and the case lists
-  unopened, and a hook refuses them the read, so a review is not steered
-  for or against the work.
+  unopened, and a hook refuses them the read and the `facts` and `se cases`
+  commands, so a review is not steered for or against the work.
 - The explainer agent says when a page is right: for something nearly
   decided or made to be looked at, not for a point still under discussion.
 
