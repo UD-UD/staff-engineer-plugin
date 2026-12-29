@@ -21,6 +21,8 @@ assert_eq() { # desc expected actual
 
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
+# Fixtures must not reach ~/.se when this file runs on its own.
+export SE_HOME="$tmpdir/se-home"
 
 n=0
 repo=""

@@ -6,6 +6,11 @@ set -u
 
 here="$(cd "$(dirname "$0")" && pwd)"
 
+# `se` records each repository it runs in; fixtures must not reach ~/.se.
+se_home=$(mktemp -d) || exit 1
+trap 'rm -rf "$se_home"' EXIT
+export SE_HOME="$se_home"
+
 total_pass=0
 total_fail=0
 total_skip=0

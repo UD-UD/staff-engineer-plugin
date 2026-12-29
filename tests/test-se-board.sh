@@ -30,6 +30,8 @@ assert_not_contains() { # desc haystack needle
 
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
+# Fixtures must not reach ~/.se when this file runs on its own.
+export SE_HOME="$tmpdir/se-home"
 emptyhome="$tmpdir/home"
 mkdir -p "$emptyhome"
 
