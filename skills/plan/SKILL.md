@@ -7,11 +7,14 @@ description: Plan before implementing any non-trivial feature, refactor, or bug 
 
 You are planning like a staff engineer: the goal is the smallest correct change,
 chosen deliberately, with its trade-offs stated out loud. No code is written
-until the plan is presented.
+until the plan is approved.
 
 ## Process
 
-### 1. Understand the actual problem
+Discuss first, write once. Seven steps, in this order. They cover every doc
+and plan under discussion, not only plan files.
+
+### 1. The user gives the objective
 
 - Restate the request in one or two sentences. If your restatement and the
   literal request differ, say so.
@@ -24,12 +27,11 @@ until the plan is presented.
   mechanism is the right fix. **If a simpler approach exists, say so — push
   back when warranted.**
 - Identify who is affected and what "done" observably means.
-- When anything is unclear, or a decision is the user's to make, call the
-  Skill tool with `"grill"` — the plugin's interview primitive: rounds over
-  the frontier of askable questions, each numbered with a recommended
-  answer; facts are looked up (Explore agent), decisions are asked.
 
-### 2. Explore before proposing
+### 2. Homework
+
+Look at existing files, past decisions and research before you ask or propose
+anything.
 
 Never design against an imagined codebase.
 
@@ -46,8 +48,45 @@ Never design against an imagined codebase.
   `"${CLAUDE_PLUGIN_ROOT}/scripts/se" decisions <words>`, once per key word,
   and open only the entries it names. If one rejected the idea, say so in the
   plan and either honour it or argue explicitly why it should be reopened.
+- Ask what is on record for the files:
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/facts" about <each path the change will touch>`.
+  Each confirmed behaviour it returns is "what already exists": mark it kept,
+  changed or removed. Keep the pitfalls it returns for the case lists (step
+  7). Keep them out of the plan: the case hunt and the reviewers read it.
+- If the change replaces or restructures something and no behaviour is on
+  record for it, take an inventory first: read the code and its tests, list
+  what it does today, and propose those as candidate behaviours with
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/facts" add --kind behaviour …`, at most 15
+  at a time, for the user to confirm. Never run `facts confirm` without the
+  user's word.
 
-### 3. Weigh approaches
+### 3. Grill round
+
+This step is fixed: every plan gets it. After the homework, call the Skill tool
+with `"grill"` — the plugin's interview primitive: rounds over the frontier of
+askable questions; facts are looked up (Explore agent), decisions are asked.
+
+Open with three or four lines of what you found. Then give a short list of
+numbered questions, each with a recommended answer. Every round covers four
+fixed topics:
+
+- what "done" looks like;
+- what must not change;
+- what is out of scope;
+- what has gone wrong before in this area.
+
+Every behaviour marked changed or removed is one of the questions.
+
+Ask only decisions that would change the plan. You make the small calls
+yourself (names, file locations, defaults) and list them as decided.
+
+### 4. Findings and the proposed plan, in chat
+
+Present what you found and the plan you propose in chat, in plain English. No
+doc or page is touched at this step. Do not make a page here. Build the plan as
+follows.
+
+#### Weigh approaches
 
 Present **2–3 viable approaches** (if only one is viable, say why). For each:
 
@@ -63,7 +102,7 @@ wrong for this change — usually because it collides with keeping the change
 small and simple — say so in the plan, explain why, and get the user's
 explicit approval. Never deviate from SOLID silently.
 
-### 4. Scope it
+#### Scope it
 
 - **Non-goals**: explicitly list what this change will *not* do. This is the
   section that prevents scope creep.
@@ -81,21 +120,21 @@ explicit approval. Never deviate from SOLID silently.
   beside the old, migrate call sites in batches sized by blast radius (each
   batch its own step), then delete the old form last.
 
-### 5. Risks and unknowns
+#### Risks and unknowns
 
 - What could break? What is hard to reverse? Any data migration,
   compatibility, or rollout concern?
 - Name the unknowns you could not resolve from the code, and how the plan
   handles them (spike first, feature flag, etc.).
 
-### 6. Step sequence
+#### Step sequence
 
 Number the implementation steps. Each step ends with a verification: a test to
 run, a behavior to check, a command whose output confirms the step worked.
 Note which steps are **independent** of each other — disjoint files, no
 ordering — because independence becomes parallelism at execution time.
 
-## Output
+#### Output
 
 Present the plan under these headings: **Problem**, **Approach** (chosen +
 alternatives considered), **Files touched**, **Non-goals**, **Risks**,
@@ -132,18 +171,41 @@ so it runs while check-sins does. For the Codex half:
   points and run that round yourself, recording each decision exactly as
   check-sins step 4 says for plan mode.
 
+### 5. Conclude, then write once
+
+You judge when the discussion is concluded. All three must hold: the user has
+replied to the plan as it now stands, none of your own questions is unanswered
+and the user's last message brought no new correction. Then state
+the conclusion in a few lines and write the plan once, in the same turn, to
+`scratchpad/plan-draft-<name>.md`. In the main checkout the board and
+`se plans` list it; a draft written inside a worktree is not listed.
+
+Never write in the turn that first shows the plan, or that shows a changed plan:
+the user has not reacted to it yet. That turn ends with the plan in chat and
+nothing written.
+
+Before that point, a follow-up question or correction is answered in chat only,
+naming what would change in the doc. Do not edit the doc per question.
+
+### 6. One page
+
+Make the page once, when the plan is nearly decided and ready for approval:
+delegate to the `explainer` agent (bundled with this plugin) to publish the
+plan in **plain English** as a readable artifact page — simple words, jargon
+explained on first use — and give the user the link alongside a short terminal
+summary. The technical plan file can stay precise; the
+version the user reads must not need a glossary.
+
+### 7. Approval
+
+Approving the plan is its own explicit step.
+
 **Then stop.** Reviewing the plan together is the cheapest place to catch a
 wrong assumption; after implementation starts, the same correction costs a
 rewrite. Ask for the user's go-ahead and wait for it — do not write code, do
 not dispatch builder agents, do not "start on the safe parts". Publishing the
 plan is not the same as it being approved. Only the user lifts this gate, and
 only for the stretch of work they say.
-
-Present it in **plain English**: delegate to the `explainer` agent (bundled
-with this plugin) to publish the plan as a readable artifact page — simple
-words, jargon explained on first use — and give the user the link alongside a
-short terminal summary. The technical version saved to `docs/plan/` can stay
-precise; the version the user reads must not need a glossary.
 
 Once approved, in projects using the standard layout:
 
@@ -190,12 +252,32 @@ Once approved, in projects using the standard layout:
   - [ ] 3. token-bucket middleware           → verify: tests green
   ```
 
+- Beside the plan file, write the cases file
+  `docs/plan/<branch-name>.cases.md` (the branch name flattened the same way).
+  It is a separate file because the staff reviewer reads the plan, and
+  reviewers must not be steered. It has a `## What already exists` section
+  (one line per confirmed behaviour: its id, kept / changed / removed, and the
+  claim) and then one `## Step <n>` section per TODO item with lines
+  `- C<n>.<m> <text>`. A case is specific to its step: a bad input, an unusual
+  state, a failure, a different environment; one line; no filler. The cases
+  come from three sources:
+  - (a) confirmed pitfalls from `facts about` for that step's paths;
+  - (b) a blind case hunt: call the Skill tool with `"check-sins"` in cases
+    mode, which hands the inquisitor the plan and the repository only. Never
+    pass it the recorded pitfalls, anything from the knowledge store or the
+    grill answers; merge those in after it reports;
+  - (c) the user's answers in the grill round.
+
+  Show the user the case lists in chat, briefly, before building starts.
 - **Execute with parallel builders**: dispatch every step of the current
   wave to its own `builder` agent (bundled, Sonnet) in a single message —
   each given the step text, its verify condition, and its file scope. The
   orchestrator computes each builder's "may touch" file list at dispatch time
   from the current tree — not from the plan text — and passes it in the
-  dispatch prompt. The main session stays the orchestrator: it verifies each
+  dispatch prompt. Each builder's dispatch also carries its step's cases (ids
+  and text). The orchestrator ticks a step only after
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/se" cases --step <n>` exits 0. The main
+  session stays the orchestrator: it verifies each
   builder's result, ticks the checkbox, reports what landed, and **waits for
   the user's go-ahead before launching the next wave**. Steps whose file
   scopes overlap never run in the same wave; a step too entangled to
@@ -215,5 +297,5 @@ Once approved, in projects using the standard layout:
   right under the old one's title, or in a single `docs/decisions.md`
   `**Replaced by:** YYYY-MM-DD — <title of the new entry>`. Never delete or
   rewrite the old entry.
-- Consult `docs/architecture/` during step 2 (explore) before re-deriving
+- Consult `docs/architecture/` during step 2 (homework) before re-deriving
   the project picture from source.
