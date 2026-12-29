@@ -125,7 +125,8 @@ s2=$(section 2)
 peerflat=$(flat "$peer")
 has "C10.8 the peer names each test that still guards the behaviour" "$peerflat" "STILL GUARDED BY: <test path>::<text that names the test>"
 has "C10.8 the peer says the behaviour is kept and only its guard changes" "$peerflat" "the behaviour is kept and only its guard changes"
-has "C10.8 the pr step replaces the guard with facts guard" "$s2" 'facts" guard <id> --guards "<path>::<text>" --by peer'
+has "C10.8 the pr step replaces the guard with facts guard" "$s2" 'facts" guard <id> --keep --guards "<path>::<text>" --by peer'
+has "C12.28 the guards that are still there are kept" "$s2" '`--keep` leaves the guards that are still there in place'
 has "C12.12 one --guards flag per STILL GUARDED BY line" "$s2" 'one `--guards` flag per `STILL GUARDED BY:` line'
 before "C10.8 the guard is replaced when still guarded, closed only otherwise" "$s2" "the behaviour stays and only its guard changes" "otherwise the behaviour is gone on purpose"
 
@@ -135,6 +136,8 @@ has "C12.11 the cases file is filed into the archive with its plan" "$s6" 'its c
 has "C12.13 the pr step's review diff leaves the cases files out" "$s1" "git diff <base>...HEAD -- . ':(exclude)*.cases.md'"
 has "C12.17 with no base to compare with, the check is run again with --base" "$s2" 'says nothing could be compared, run it again with `--base <base>`'
 has "C12.1 a guard the branch never had is a note, not a stop" "$s2" '`not_on_branch` entries are guards this branch never had: they stop nothing'
+has "C12.27 a guard lost on the base branch stops the pull request" "$s2" '`lost_on_base` entries are guards that were on the base branch and were removed there'
+has "C12.27 it goes to the user, not to a peer" "$s2" 'This branch did not remove them, so no peer is asked: show the user each one with its commit'
 
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

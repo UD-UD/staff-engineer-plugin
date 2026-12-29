@@ -61,7 +61,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/facts\" hook"
+            "command": "command -v python3 >/dev/null 2>&1 || exit 0; \"${CLAUDE_PLUGIN_ROOT}/scripts/facts\" hook"
           }
         ]
       }

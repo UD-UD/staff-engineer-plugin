@@ -19,11 +19,13 @@ USAGE = """usage: facts <verb> ...
   facts about <path-or-word>... [--all] [--json]
   facts list [--status candidate|confirmed|closed] [--json]
   facts add --kind pitfall|behaviour --id <id> --about a [--about b] --evidence e [--evidence f]
-            [--guards g] "<claim>"      (each flag is one entry, kept as typed)
+            [--guards g] "<claim>"      (each flag is one entry; a relative path is read
+                                         from the current folder)
   facts confirm <id>
   facts close <id> --why "<reason>" [--replaced-by <id>] [--by owner|peer]
   facts reopen <id> --why "<reason>"
-  facts guard <id> --guards g [--guards h] --why "<reason>" [--by owner|peer]
+  facts guard <id> [--keep [--base <ref>]] --guards g [--guards h] --why "<reason>"
+            [--by owner|peer]        (--keep leaves in place the guards check does not fail)
   facts check [--base <ref>] [--json]
   facts hook                         (reads a PreToolUse JSON on stdin)
 Exit 0 ok, 1 a check failed, 2 usage or a broken store."""
@@ -309,11 +311,18 @@ def from_checkout(place, full):
 
 
 def strip_dot(place, entry):
-    """A given about or guard path, as repo-relative text."""
+    """A given about or guard path, as repo-relative text. A relative one is read from
+    the current folder, as about reads it."""
     while entry.startswith("./"):
         entry = entry[2:]
     if not os.path.isabs(entry):
-        return entry
+        here = os.path.relpath(os.path.realpath(os.getcwd()), place.root)
+        if here == ".":
+            return entry
+        rel = os.path.normpath(os.path.join(here, entry))
+        if rel.split(os.sep)[0] == "..":
+            raise Stop("%r is outside the checkout" % entry)
+        return rel
     rel = from_checkout(place, entry)
     # a .. here means the path was spelled unlike the folders on disk, such as in another case
     if rel is None or rel.split(os.sep)[0] == "..":
@@ -387,8 +396,8 @@ def about_entries(place, values):
     out = []
     for raw in check_entries(values, "about"):
         entry = strip_dot(place, raw)
-        # an absolute raw stays as it is in the second join
-        if raw.endswith("/") or any(os.path.isdir(os.path.join(place.root, p)) for p in (entry, raw)):
+        # raw as typed: from the current folder, or absolute and maybe in another checkout
+        if raw.endswith("/") or os.path.isdir(os.path.join(place.root, entry)) or os.path.isdir(raw):
             folder = entry.rstrip("/")
             raise Stop("about entry %r names a folder; write %s for the files in it"
                        % (raw, "**" if folder in ("", ".") else folder + "/**"))
@@ -510,11 +519,25 @@ def cmd_guard(place, args):
     why = reason(args)
     guards = guard_entries(place, args.guards)
     require_guards(place, args.id, guards)
+    dropped = []
+    if args.keep:
+        # what check would fail goes; the main checkout still having a test the branch
+        # removed keeps nothing
+        missing = [g for g in item.entries("guards") if guard_problem(place.root, g)]
+        asked = missing or args.base  # a base that was named is checked even when unused
+        _, skipped, fork, base = changed_paths(place, args.base) if asked else (None,) * 4
+        if missing and not fork and place.in_git:
+            raise Stop("%s, so --keep cannot tell which missing guards to drop; "
+                       "--base <ref> names the branch to compare with" % skipped)
+        dropped = [g for g in missing
+                   if missing_why(place.root, base, fork, g, item.get("since"))[0] != "elsewhere"]
+        kept = [g for g in item.entries("guards") if g not in dropped]
+        guards = kept + [g for g in guards if g not in kept]
     add_history(item, "guards changed %s by %s, were %s: %s" % (
         today(), args.by, json.dumps(item.entries("guards"), ensure_ascii=False), why))
     item.set_entries("guards", guards)
     write_item(item.path, item.text(), new=False)
-    print("changed the guards of " + args.id)
+    print("changed the guards of " + args.id + ("; dropped " + ", ".join(dropped) if dropped else ""))
 
 
 def readable(place):
@@ -597,25 +620,27 @@ def default_base(root):
 
 
 def changed_paths(place, base):
-    """Paths the branch changed and the commit it forked from, or why there are none."""
+    """Paths the branch changed, the commit it forked from and the base it was compared
+    with, or why there are none."""
     root = place.root
     if not place.in_git:
-        return None, "not a git repository", None
+        return None, "not a git repository", None, None
     if base is not None:
         if base.startswith("-") or not is_commit(root, base):
             raise Stop("--base %s is not a commit here" % base)
     else:
         base = default_base(root)
         if base is None:
-            return None, "there is no origin/HEAD, origin/main, main, origin/master or master", None
+            return (None, "there is no origin/HEAD, origin/main, main, origin/master or master",
+                    None, None)
     fork = git_line(root, "merge-base", base, "HEAD")
     if not fork:
-        return None, "%s and HEAD share no commit" % base, None
+        return None, "%s and HEAD share no commit" % base, None, None
     diff = ("diff", "--name-only", "--no-renames", "--no-relative", "-z")
     paths = set(git_paths(root, *(diff + (fork, "HEAD"))))
     paths.update(git_paths(root, *(diff + ("HEAD",))))
     paths.update(git_paths(root, "ls-files", "-z", "--others", "--exclude-standard"))
-    return sorted(paths), None, fork
+    return sorted(paths), None, fork, base
 
 
 def was_there(root, commit, guard):
@@ -655,6 +680,26 @@ def branch_had(root, fork, guard):
     limit = [] if through_link(root, fork, path) else ["--", path]
     touched = git(root, "--literal-pathspecs", "rev-list", "--full-history", fork + "..HEAD", *limit)
     return any(was_there(root, commit, guard) for commit in os.fsdecode(touched or b"").split())
+
+
+def missing_why(root, base, fork, guard, since=""):
+    """Why a guard that is not in this checkout is not: "removed" by the branch, "lost" on
+    the base branch, with the commit, or "elsewhere": the branch never had it."""
+    if not fork or branch_had(root, fork, guard):
+        return "removed", None
+    # the base branch may have it again, after the fork: then the branch is only behind
+    commit, _, day = ("" if was_there(root, base, guard) else lost_before(root, fork, guard)).partition(" ")
+    # dropped before the item was recorded: a test of that name written since, elsewhere
+    return ("lost", commit) if commit and day >= since else ("elsewhere", None)
+
+
+def lost_before(root, fork, guard):
+    """The last commit before the fork that changed the guard's file or text, short, and
+    its day, when there is one: the guard was on the base branch once."""
+    path, sep, text = guard.partition("::")
+    pick = ["-S" + text] if sep else []
+    return git_line(root, "--literal-pathspecs", "log", "-1", "--format=%h %cs", "--full-history",
+                    *(pick + [fork, "--", path])) or ""
 
 
 def through_link(root, fork, path):
@@ -708,12 +753,12 @@ def cmd_check(place, args):
         for message in broken:
             warn(message)
         return 2
-    report = {k: [] for k in ("removed_guards", "not_on_branch", "touched", "stale_about",
-                              "replaced_decisions", "unguarded")}
+    report = {k: [] for k in ("removed_guards", "lost_on_base", "not_on_branch", "touched",
+                              "stale_about", "replaced_decisions", "unguarded")}
     confirmed = [i for i in items if i.get("status") == "confirmed"]
     skipped = None
     if items:
-        changed, skipped, fork = changed_paths(place, args.base)
+        changed, skipped, fork, base = changed_paths(place, args.base)
         # a branch with commits and no fork point: nothing to tell a removed guard by
         no_base = not fork and place.in_git and is_commit(place.root, "HEAD")
         tree = Tree(place)
@@ -723,10 +768,15 @@ def cmd_check(place, args):
                 for guard in item.entries("guards"):
                     why = guard_problem(place.root, guard)
                     if why:
-                        removed = not fork or branch_had(place.root, fork, guard)
-                        why = "no base" if no_base else why
-                        report["removed_guards" if removed else "not_on_branch"].append(
-                            {"id": ident, "claim": claim, "guard": guard, "why": why})
+                        entry = {"id": ident, "claim": claim, "guard": guard,
+                                 "why": "no base" if no_base else why}
+                        # lost: removed on the base branch, past the pull request step;
+                        # elsewhere: a test that lives in another worktree
+                        state, commit = missing_why(place.root, base, fork, guard, item.get("since"))
+                        if commit:
+                            entry["commit"] = commit
+                        report[{"removed": "removed_guards", "lost": "lost_on_base",
+                                "elsewhere": "not_on_branch"}[state]].append(entry)
                 if not item.entries("guards"):
                     report["unguarded"].append({"id": ident, "claim": claim})
             paths = [p for p in changed or [] if matches(item, p)]
@@ -748,6 +798,9 @@ def cmd_check(place, args):
                     "no base": "missing, and nothing could be compared; "
                                "--base <ref> names the branch to compare with"}[r["why"]]
             lines.append("FAIL %s: guard %s: %s" % (r["id"], r["guard"], gone))
+        for r in report["lost_on_base"]:
+            lines.append("FAIL %s: guard %s: it was on the base branch and was removed there "
+                         "(commit %s)" % (r["id"], r["guard"], r["commit"]))
         for r in report["not_on_branch"]:
             lines.append("note: %s: guard %s: not on this branch" % (r["id"], r["guard"]))
         for r in report["touched"]:
@@ -763,7 +816,7 @@ def cmd_check(place, args):
         if not items:
             lines = [nothing(place, "Nothing is recorded yet.")]
         print("\n".join(lines or ["Nothing to report."]))
-    return 1 if report["removed_guards"] else 0
+    return 1 if report["removed_guards"] or report["lost_on_base"] else 0
 
 
 # ---- the PreToolUse hook
@@ -772,7 +825,8 @@ BLIND = ("staff-reviewer", "inquisitor")
 FILE_TOOLS = ("Read", "Edit", "Write")
 CAP = 2000
 KEEP_DAYS = 7
-DENY_REASON = ("Reviewers do not open the knowledge folder or a case list, so the review stays unbiased. "
+DENY_REASON = ("Reviewers do not open the knowledge folder or a case list, or run facts or se cases, "
+               "so the review stays unbiased. "
                "To leave case lists out of a diff, end it with: -- . ':(exclude)*.cases.md'")
 HEADER = ("Project knowledge on record for %s (confirmed by the owner). Each item is a claim with "
           "evidence: follow it, and if the code contradicts it, report the conflict instead of "
@@ -847,9 +901,85 @@ def commands_in(command):
     return parts
 
 
+# a command that runs the one after it, and those of its options that take a value
+RUNNERS = {"env": ("-u", "-C", "--unset", "--chdir"), "command": (), "exec": ("-a",), "time": (),
+           "nohup": (), "nice": ("-n", "--adjustment"),
+           "timeout": ("-s", "-k", "--signal", "--kill-after"),
+           "sudo": ("-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"),
+           "xargs": ("-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "-J", "-R"),
+           "eval": (), "builtin": (), "!": (), "if": (), "then": (), "else": (), "elif": (),
+           "while": (), "until": (), "do": ()}
+SHELL = re.compile(r"(ba|z|da|k|a)?sh|fish")
+PYTHON = re.compile(r"(python|pypy)[0-9.]*")
+
+
+def prints_hidden(words):
+    """True when one command is facts, or se cases: each prints what a reviewer is kept from."""
+    rest = [(w, w.strip("'\"(){}`;")) for w in words]
+    takes, front, skip = (), "", 0
+    while rest:
+        typed, word = rest.pop(0)
+        name = os.path.basename(word).casefold()
+        if not word or re.match(r"\w+=", word):
+            continue
+        if word.startswith(("-", "+")):
+            # the rest is that code's, or that module's; command -v only looks a name up
+            if (front, word) in (("python", "-c"), ("python", "-m"), ("command", "-v"), ("command", "-V")):
+                return False
+            # -I{} carries its value; a shell's -euo is -e -u -o, and -o takes one
+            if rest and (typed in takes or (front == "shell" and re.fullmatch(r"[-+][A-Za-z]*o", typed))):
+                rest.pop(0)
+        elif skip:
+            skip -= 1
+        elif re.search(r"\s", word):  # the line a shell was handed with -c
+            return runs_hidden(word)
+        elif name in RUNNERS:
+            takes, front, skip = RUNNERS[name], name, int(name == "timeout")  # its duration
+        elif SHELL.fullmatch(name):
+            takes, front = ("-o", "+o", "--rcfile", "--init-file"), "shell"
+        elif PYTHON.fullmatch(name):
+            takes, front = ("-W", "-X"), "python"
+        else:
+            return name == "facts" or (
+                name == "se" and next((w for _, w in rest if not w.startswith("-")), "") == "cases")
+    return False
+
+
+def opened_in(command):
+    """What follows each $( , <( , >( or opening backtick that the shell would run: one
+    inside single quotes, or behind a backslash, is only text."""
+    starts, quote, tick, n = [], "", False, 0
+    while n < len(command):
+        c = command[n]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif c == "\\":
+            n += 1
+        elif c in "'\"" and not (quote and c == "'"):
+            quote = "" if quote else c
+        elif c == "`":
+            tick = not tick
+            if tick:
+                starts.append(n + 1)
+        elif c == "(" and n and command[n - 1] in "$<>":
+            starts.append(n + 1)
+        n += 1
+    return [command[s:s + 300] for s in starts[:20]]
+
+
+def runs_hidden(command):
+    """True when a shell line runs facts or se cases, also inside $( ), ( ) or backticks."""
+    if not re.search(r"facts|cases", command, re.IGNORECASE):
+        return False
+    return any(prints_hidden(part) for part in commands_in(command)) or any(
+        prints_hidden(part) for line in opened_in(command) for part in commands_in(line))
+
+
 def aimed_at_hidden(tool, given, cwd):
     """True when a reviewer's call goes for the store or a case list."""
     if tool == "Bash":
+        if runs_hidden(text_of(given, "command")):
+            return True
         # an exclude keeps a file out of a diff, so naming it there is fine
         words = [w for part in commands_in(text_of(given, "command")) for w in aimed_words(part)]
         return forbidden_text(" ".join(words)) or any(names_se(w.strip("();&|<>`")) for w in words)
@@ -981,6 +1111,16 @@ def checkout_at(folder):
     return place if place.in_git else None
 
 
+@functools.lru_cache(maxsize=None)
+def tracked(main):
+    """Whether git tracks the store: then it came with the repository, and what it says
+    is not its owner's word. Unknown counts as tracked."""
+    # .se itself, as a submodule is tracked there and not below; any case, as on a file
+    # system that ignores case .SE is the same folder; and the magic read as magic,
+    # whatever GIT_LITERAL_PATHSPECS says
+    return git(main, "--no-literal-pathspecs", "ls-files", "-z", "--", ":(icase).se") != b""
+
+
 def item_paths(cwd, target):
     """The store a file's items are in and its paths there, or nothing."""
     # the file a link points to, then the link's own path; each in its own checkout
@@ -994,6 +1134,8 @@ def item_paths(cwd, target):
             place = place or here
             forms.append(os.path.relpath(path, here.root))
     if place is None or not os.path.isdir(place.store):
+        return None
+    if place.main and tracked(place.main):  # a store FACTS_DIR names is the user's own choice
         return None
     return place.store, forms
 
@@ -1148,6 +1290,8 @@ def parser():
     p = verbs.add_parser("guard")
     p.add_argument("id")
     p.add_argument("--guards", required=True, action="append")
+    p.add_argument("--keep", action="store_true")
+    p.add_argument("--base")
     p.add_argument("--why", required=True)
     p.add_argument("--by", choices=("owner", "peer"), default="owner")
     p.set_defaults(run=cmd_guard)

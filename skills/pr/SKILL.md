@@ -74,14 +74,20 @@ what was learned has been put to the user.
   first line, counts as `REMOVAL DOES NOT MAKE SENSE`.
   `not_on_branch` entries are guards this branch never had: they stop
   nothing and need no ruling.
+  `lost_on_base` entries are guards that were on the base branch and were
+  removed there, past this step. This branch did not remove them, so no
+  peer is asked: show the user each one with its commit. The ways forward
+  are theirs: restore the test, point the behaviour at another test
+  (`facts guard <id> --keep --guards ...`), or close it (`facts close`).
   If the check says nothing could be compared, run it again with
-  `--base <base>`.
+  `--base <base>`, and give `facts guard --keep` the same `--base`.
   - On `REMOVAL MAKES SENSE` (for every removed guard of that behaviour),
     carry the ruling into the PR's Risk section, and:
     - if the ruling has `STILL GUARDED BY:` lines, the behaviour stays and
       only its guard changes: run
-      `"${CLAUDE_PLUGIN_ROOT}/scripts/facts" guard <id> --guards "<path>::<text>" --by peer --why "<its line for the owner>"`,
+      `"${CLAUDE_PLUGIN_ROOT}/scripts/facts" guard <id> --keep --guards "<path>::<text>" --by peer --why "<its line for the owner>"`,
       with one `--guards` flag per `STILL GUARDED BY:` line;
+      `--keep` leaves the guards that are still there in place;
     - otherwise the behaviour is gone on purpose: run
       `"${CLAUDE_PLUGIN_ROOT}/scripts/facts" close <id> --by peer --why "<its line for the owner>"`.
   - On `REMOVAL DOES NOT MAKE SENSE` the pull request stays stopped: show the

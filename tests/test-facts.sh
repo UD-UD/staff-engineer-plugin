@@ -279,8 +279,19 @@ assert_eq "C5.10 the JSON lists the removed guard" \
 run "$r" close keeps-backup --why "peer ruled it" --by peer
 run "$r" check
 assert_eq "C5.10 check exits 0 once the behaviour is closed" "$rc" 0
-add "$r" behaviour not-yet scripts/se "Only a candidate." --guards tests/absent.sh
-confirmed "$r" pitfall trap scripts/se "A pitfall." --guards tests/absent.sh
+add "$r" behaviour not-yet scripts/se "Only a candidate." --guards tests/guard.sh
+confirmed "$r" pitfall trap scripts/se "A pitfall." --guards tests/guard.sh
+confirmed "$r" behaviour sees-it scripts/se "A confirmed behaviour with the same guard." --guards scripts/se
+python3 - "$r/.se/knowledge/sees-it.md" <<'EOF'
+import sys
+p = sys.argv[1]
+s = open(p).read().replace('guards: ["scripts/se"]', 'guards: ["tests/guard.sh"]', 1)
+open(p, "w").write(s)
+EOF
+run "$r" check --json
+assert_eq "C5.10 the guard that fails a confirmed behaviour fails no candidate and no pitfall" \
+  "$rc $(jget '[g["id"] for g in d["removed_guards"]]')" "1 ['sees-it']"
+run "$r" close sees-it --why "only there to show the guard counts as removed"
 run "$r" check
 assert_eq "C5.10 candidates and pitfalls never fail check" "$rc" 0
 
@@ -432,7 +443,7 @@ for stage in "no store" "nothing found"; do
   assert_eq "C5.18 list JSON keeps its key with $stage" "$rc $(jget 'd')" "0 {'items': []}"
   run "$r" check --json
   assert_eq "C5.18 check JSON keeps its keys with $stage" "$rc $(jget 'sorted(d.items())')" \
-    "0 [('not_on_branch', []), ('removed_guards', []), ('replaced_decisions', []), ('stale_about', []), ('touched', []), ('unguarded', [])]"
+    "0 [('lost_on_base', []), ('not_on_branch', []), ('removed_guards', []), ('replaced_decisions', []), ('stale_about', []), ('touched', []), ('unguarded', [])]"
   add "$r" pitfall only-candidate scripts/se "Not confirmed."
 done
 
@@ -842,6 +853,106 @@ run "$tmpdir"
 assert_eq "no arguments shows usage and exits 0" "$rc $(printf '%s' "$out" | grep -c 'facts close')" "0 1"
 run "$tmpdir" nonsense
 assert_eq "an unknown verb exits 2 with one line" "$rc $(lines "$err")" "2 1"
+
+# ---- C12.27 a guard that was on the base branch and is gone there too
+r=$(newrepo c1227)
+confirmed "$r" behaviour by-file scripts/se "Kept by a file." --guards tests/guard.sh
+confirmed "$r" behaviour by-text scripts/se "Kept by a text." --guards "scripts/se-old::old"
+confirmed "$r" behaviour elsewhere scripts/se "Its test is in another worktree." \
+  --guards "tests/guard.sh::keeps the backup"
+git -C "$r" rm -q tests/guard.sh
+printf 'new\n' >"$r/scripts/se-old"
+git -C "$r" commit -q -a -m "drop the tests, past the pull request step"
+lost=$(git -C "$r" rev-parse --short HEAD)
+run "$r" check
+assert_eq "C12.27 on the base branch itself a lost guard fails" "$rc" 1
+git -C "$r" checkout -q -b later
+printf 'more\n' >>"$r/scripts/se"
+git -C "$r" commit -q -a -m "unrelated work"
+run "$r" check
+assert_eq "C12.27 a later branch fails on a guard lost on the base branch" "$rc" 1
+assert_contains "C12.27 the plain output says where it was lost" "$out" \
+  "FAIL by-file: guard tests/guard.sh: it was on the base branch and was removed there (commit $lost)"
+assert_contains "C12.27 a text guard lost there is named too" "$out" \
+  "FAIL by-text: guard scripts/se-old::old: it was on the base branch and was removed there (commit $lost)"
+assert_not_contains "C12.27 it is not called not on this branch" "$out" "by-file: guard tests/guard.sh: not on this branch"
+run "$r" check --json
+assert_eq "C12.27 the JSON lists them under lost_on_base, with the commit" \
+  "$rc $(jget '([(g["id"], g["guard"], g["why"], g["commit"]) for g in d["lost_on_base"]], d["removed_guards"], d["not_on_branch"])')" \
+  "1 ([('by-file', 'tests/guard.sh', 'file', '$lost'), ('by-text', 'scripts/se-old::old', 'text', '$lost'), ('elsewhere', 'tests/guard.sh::keeps the backup', 'file', '$lost')], [], [])"
+r=$(newrepo c1227b)
+confirmed "$r" behaviour new-file scripts/se "A." --guards tests/guard.sh
+python3 - "$r/.se/knowledge/new-file.md" <<'EOF'
+import sys
+p = sys.argv[1]
+s = open(p).read().replace('["tests/guard.sh"]', '["tests/never.sh", "tests/guard.sh::words never written", "scripts/se::words never written"]', 1)
+open(p, "w").write(s)
+EOF
+git -C "$r" checkout -q -b later
+run "$r" check --json
+assert_eq "C12.27 a file or a text the base branch never had stays a note" \
+  "$rc $(jget '(d["lost_on_base"], [g["guard"] for g in d["not_on_branch"]])')" \
+  "0 ([], ['tests/never.sh', 'tests/guard.sh::words never written', 'scripts/se::words never written'])"
+r=$(newrepo c1227c)
+confirmed "$r" behaviour back scripts/se "Back." --guards tests/guard.sh --guards "scripts/se-old::old"
+git -C "$r" rm -q tests/guard.sh
+printf 'new\n' >"$r/scripts/se-old"
+git -C "$r" commit -q -a -m "drop them"
+git -C "$r" branch forked-then
+mkdir -p "$r/tests"
+printf 'keeps the backup\n' >"$r/tests/guard.sh"
+printf 'old\n' >"$r/scripts/se-old"
+git -C "$r" add -A
+git -C "$r" commit -q -m "put them back"
+git -C "$r" checkout -q forked-then
+run "$r" check --json
+assert_eq "C12.27 a guard the base branch has again is not lost, only not on this branch" \
+  "$rc $(jget '(d["lost_on_base"], [g["guard"] for g in d["not_on_branch"]])')" \
+  "0 ([], ['tests/guard.sh', 'scripts/se-old::old'])"
+r=$(newrepo c1227d)
+git -C "$r" rm -q tests/guard.sh
+GIT_COMMITTER_DATE="2026-01-01T12:00:00+0000" git -C "$r" commit -q -m "an old test, dropped long ago"
+a="$tmpdir/c1227d-a"
+git -C "$r" worktree add -q "$a" -b a
+mkdir -p "$a/tests"
+printf 'keeps the backup\n' >"$a/tests/guard.sh"
+confirmed "$a" behaviour reborn scripts/se "Guarded by a test of the same name, written later." --guards tests/guard.sh
+git -C "$r" checkout -q -b unrelated
+run "$r" check --json
+assert_eq "C12.27 a file the base branch dropped before the item was recorded is not a lost guard" \
+  "$rc $(jget '(d["lost_on_base"], [g["guard"] for g in d["not_on_branch"]])')" "0 ([], ['tests/guard.sh'])"
+
+# ---- C12.32 a relative about or guards path is read from the current folder, as about reads it
+r=$(newrepo c1232)
+run "$r/scripts" add --kind pitfall --id from-sub --about se --about './*.sh' --about '../tests/**' \
+  --evidence "owner 2026-01-02" "Added from a subfolder."
+assert_eq "C12.32 add from a subfolder exits 0" "$rc" 0
+run "$r" list --json
+assert_eq "C12.32 about entries are stored from the top of the checkout" \
+  "$(jget 'd["items"][0]["about"]')" "['scripts/se', 'scripts/*.sh', 'tests/**']"
+run "$r" confirm from-sub
+run "$r/scripts" about se --json
+assert_eq "C12.32 the same word finds it from the same folder" "$(ids)" from-sub
+run "$r" about scripts/se --json
+assert_eq "C12.32 and its full path finds it from the top" "$(ids)" from-sub
+run "$r/tests" add --kind behaviour --id guarded-sub --about guard.sh --guards guard.sh \
+  --guards "./guard.sh::keeps" --guards "../scripts/se" --evidence "owner 2026-01-02" "Guarded from a subfolder."
+run "$r/tests" confirm guarded-sub
+assert_eq "C12.32 guards typed in a subfolder are found there" "$rc" 0
+run "$r" list --json
+assert_eq "C12.32 guards are stored from the top of the checkout" \
+  "$(jget '[i["guards"] for i in d["items"] if i["id"] == "guarded-sub"][0]')" \
+  "['tests/guard.sh', 'tests/guard.sh::keeps', 'scripts/se']"
+run "$r/tests" guard guarded-sub --guards "../scripts/se::se" --why "moved"
+run "$r" list --json
+assert_eq "C12.32 the guard verb reads them the same way" \
+  "$rc $(jget '[i["guards"] for i in d["items"] if i["id"] == "guarded-sub"][0]')" "0 ['scripts/se::se']"
+run "$r/scripts" add --kind pitfall --id outside --about '../../x' --evidence "owner 2026-01-02" "Outside."
+assert_eq "C12.32 a relative path that leaves the checkout is refused" "$rc $(lines "$err")" "2 1"
+run "$r/scripts" add --kind pitfall --id a-folder --about ../tests --evidence "owner 2026-01-02" "A folder."
+assert_contains "C12.32 a folder is still refused, with its path from the top" "$rc $err" "2 facts: about entry '../tests' names a folder; write tests/**"
+run "$r/scripts" add --kind pitfall --id not-a-folder --about tests --evidence "owner 2026-01-02" "No scripts/tests."
+assert_eq "C12.32 a name that is a folder only at the top is not one from here" "$rc" 0
 
 printf 'RESULT pass=%s fail=%s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -19,8 +19,14 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 for e in d["hooks"]["PreToolUse"]:
     for h in e["hooks"]:
-        if h.get("type") == "command" and h["command"] == '"${CLAUDE_PLUGIN_ROOT}/scripts/facts" hook':
+        if h.get("type") == "command" and h["command"].endswith('"${CLAUDE_PLUGIN_ROOT}/scripts/facts" hook'):
             print(",".join(sorted(e["matcher"].split("|"))))
+PY
+)
+wired=$(python3 - "$root/hooks/hooks.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print([h["command"] for e in d["hooks"]["PreToolUse"] for h in e["hooks"] if h["command"].endswith("facts\" hook")][0])
 PY
 )
 
@@ -40,13 +46,29 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 out=$(printf '{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"%s/x.txt"},"cwd":"%s","session_id":"s1"}' "$tmp" "$tmp" |
-  CLAUDE_PLUGIN_ROOT="$root" FACTS_DIR="$tmp/store" /bin/bash -c '"${CLAUDE_PLUGIN_ROOT}/scripts/facts" hook' 2>/dev/null)
+  CLAUDE_PLUGIN_ROOT="$root" FACTS_DIR="$tmp/store" /bin/bash -c "$wired" 2>/dev/null)
 rc=$?
 if [ "$rc" -eq 0 ] && [ -z "$out" ]; then
   ok "C9.16 the wired command is silent and exits 0 when nothing is on record"
 else
   notok "C9.16 the wired command is silent and exits 0 when nothing is on record (rc=$rc out=$out)"
 fi
+
+# C12.33 without python3 the wired command does nothing, as the other hooks do
+mkdir "$tmp/nopython"
+asked='{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"/x/.se/knowledge/a.md"},"cwd":"/","session_id":"s1","agent_type":"se:staff-reviewer"}'
+out=$(printf '%s' "$asked" | CLAUDE_PLUGIN_ROOT="$root" PATH="$tmp/nopython" /bin/bash -c "$wired" 2>&1)
+rc=$?
+if [ "$rc" -eq 0 ] && [ -z "$out" ]; then
+  ok "C12.33 with no python3 the wired command is silent and exits 0"
+else
+  notok "C12.33 with no python3 the wired command is silent and exits 0 (rc=$rc out=$out)"
+fi
+out=$(printf '%s' "$asked" | CLAUDE_PLUGIN_ROOT="$root" /bin/bash -c "$wired" 2>/dev/null)
+case "$out" in
+  *'"permissionDecision": "deny"'*) ok "C12.33 with python3 the wired command still runs the hook" ;;
+  *) notok "C12.33 with python3 the wired command still runs the hook (out=$out)" ;;
+esac
 
 case "$(tr '\n' ' ' < "$root/skills/setup/SKILL.md" | tr -s ' ')" in
   *".se/knowledge/"*"git-ignored"*) ok "the setup skill says where the knowledge base lives and that it is git-ignored" ;;
