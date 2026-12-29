@@ -5,7 +5,7 @@
 # ~/.claude/projects session transcripts), so it is correct after a reboot.
 # Live claude processes are an optional overlay, never the source of truth.
 #
-# usage: se [status|env|baseline|teardown <name> [<name> …]|debt|deliverables|decisions|context|plans|handoff|pickup|codex|help]
+# usage: se [status|env|baseline|teardown <name> [<name> …]|debt|deliverables|cases|decisions|context|plans|handoff|pickup|codex|help]
 #
 #   SE_COLOR=auto|always|never
 #                     color the output; auto (default) colors only when
@@ -50,6 +50,23 @@
 #                     the repo, or a link). A folder is ok only when every
 #                     file in it is committed. Exit 1 when one is not ok; the
 #                     pr skill runs it before a PR.
+#   cases [--step <n>]
+#                     is every case in docs/plan/<branch>.cases.md (`## Step <n>`
+#                     headings, `- C<n>.<m> <text>` lines) named by its id on a
+#                     line this branch added to a test file (every line of a
+#                     new untracked file)? Renames git can see are followed and
+#                     whitespace-only changes ignored, so moving or re-indenting
+#                     an old line does not count; a file renamed and heavily
+#                     rewritten counts whole. A test file has
+#                     test, tests, spec, specs, e2e or __tests__ as a whole part
+#                     of its path (between / . _ -, any case), or a name ending
+#                     Test.<ext>, Tests.<ext> or Spec.<ext>. Committed or not,
+#                     untracked too; never ignored files or docs/. Lists the
+#                     ids that are not and exits 1, also when there is no base
+#                     branch to compare with; exit 2 for a malformed cases file,
+#                     which includes any line under a step heading that has a
+#                     case id (any case) and is not written as
+#                     `- C<n>.<m> <text>`.
 #   decisions [--all] [<words>]
 #                     past decisions, newest first, 20 at a time: from
 #                     docs/decisions/ (one file each) and from a single
@@ -105,7 +122,7 @@
 set -u
 
 case "${1:-status}" in
-  status|env|baseline|teardown|debt|deliverables|decisions|context|plans|handoff|pickup|codex) ;;
+  status|env|baseline|teardown|debt|deliverables|cases|decisions|context|plans|handoff|pickup|codex) ;;
   help|-h|--help)
     # From line 2 to the first line that is not a comment, minus that line —
     # the usage block defines its own end, so editing it never silently
@@ -425,11 +442,11 @@ is_branch_merged() {
 # lone leftover on main is the usual case.
 # The pr step files a plan into docs/plan/archive/ in the branch's last
 # commit, so a merged branch's plan is usually found there.
-plan_file_named() { # checkout-path branch -> path named for THIS branch, or nothing
-  local p=$1 b=$2 dir name
+plan_file_named() { # checkout-path branch [suffix] -> path named for THIS branch, or nothing
+  local p=$1 b=$2 ext=${3:-.md} dir name
   for dir in "$p/docs/plan" "$p/docs/plan/archive"; do
     for name in "$(printf '%s' "$b" | tr '/' '-')" "$(printf '%s' "$b" | sed 's/[^A-Za-z0-9._-]/-/g')"; do
-      [ -f "$dir/$name.md" ] && { printf '%s' "$dir/$name.md"; return 0; }
+      [ -f "$dir/$name$ext" ] && { printf '%s' "$dir/$name$ext"; return 0; }
     done
   done
   return 0
@@ -523,7 +540,8 @@ plan_backlog() {
   for f in "$dir"/*.md; do
     [ -f "$f" ] || continue
     name=$(basename "$f" .md)
-    case "$name" in [Rr][Ee][Aa][Dd][Mm][Ee]) continue ;; esac
+    # <branch>.cases.md sits beside a plan and is not one.
+    case "$name" in [Rr][Ee][Aa][Dd][Mm][Ee]|*.cases) continue ;; esac
     br=""
     while IFS=$'\t' read -r slash flat b; do
       if [ -n "$b" ] && { [ "$slash" = "$name" ] || [ "$flat" = "$name" ]; }; then
@@ -1683,6 +1701,199 @@ cmd_deliverables() {
   return 0
 }
 
+cmd_cases() { # [--step <n>]
+  local step="" branch file
+  if [ $# -gt 0 ]; then
+    if [ $# -ne 2 ] || [ "$1" != "--step" ] || [ -z "$2" ] || [ -n "${2//[0-9]/}" ]; then
+      echo "se cases: usage: se cases [--step <n>]" >&2
+      return 2
+    fi
+    step=$2
+  fi
+  branch=$(git -C "$root" branch --show-current 2>/dev/null)
+  if [ -z "$branch" ]; then
+    echo "se cases: detached HEAD, so there is no branch to check."
+    return 0
+  fi
+  if [ "$branch" = "$base" ]; then
+    echo "se cases: on the base branch ($base), so there is nothing to check."
+    return 0
+  fi
+  file=$(plan_file_named "$root" "$branch" .cases.md)
+  if [ -z "$file" ]; then
+    echo "No cases file for $branch (docs/plan/$(printf '%s' "$branch" | sed 's/[^A-Za-z0-9._-]/-/g').cases.md)."
+    return 0
+  fi
+  python3 - "$root" "$baseref" "$file" "$step" <<'PY'
+import os, re, shutil, stat, subprocess, sys, tempfile
+
+root, baseref, path, step = sys.argv[1:5]
+rel = os.path.relpath(path, root)
+
+
+def stop(message, code):
+    sys.stderr.write("se cases: %s\n" % message)
+    sys.exit(code)
+
+
+git_env = dict(os.environ)
+
+
+def git(*args):
+    r = subprocess.run(["git", "-C", root, "-c", "diff.autoRefreshIndex=true"] + list(args),
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=git_env)
+    return r.returncode, r.stdout
+
+
+def read(name):
+    with open(name, "rb") as fh:
+        return fh.read().decode("utf-8", "replace")
+
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+def plain(digits):  # 03 and 3 are the same step
+    return digits.lstrip("0") or "0"
+
+
+step = step and plain(step)
+cases, seen, current = [], set(), None
+for number, line in enumerate(read(path).lstrip("\ufeff").split("\n"), 1):
+    line = line.strip()
+    if re.match(r"#{1,2}(\s|$)", line):
+        heading = re.match(r"##\s+Step\s+([0-9]+)\b", line)
+        current = plain(heading.group(1)) if heading else None
+        continue
+    case = re.match(r"-\s+(C([0-9]+)\.[0-9]+)(?!\w|\.\w)(.*)$", line)
+    if not case:
+        # A case written another way must not be skipped without a word, so
+        # under a step heading an id may stand on a case line only.
+        if current is not None and re.search(
+                r"(?<![A-Za-z0-9])[Cc][0-9]+\.[0-9]+(?![A-Za-z0-9])", line):
+            stop("%s line %d: write a case as `- C<n>.<m> text`" % (rel, number), 2)
+        continue
+    ident, of_step, text = case.group(1), plain(case.group(2)), case.group(3).strip()
+    if ident in seen:
+        stop("%s line %d: duplicate id %s" % (rel, number, ident), 2)
+    if of_step != current:
+        stop("%s line %d: %s is not under a `## Step %s` heading" % (rel, number, ident, of_step), 2)
+    seen.add(ident)
+    cases.append((of_step, ident, text))
+
+if step:
+    cases = [c for c in cases if c[0] == step]
+if not cases:
+    print("Step %s has no cases in %s." % (step, rel) if step else "No cases in %s." % rel)
+    sys.exit(0)
+
+rc, out = git("merge-base", baseref, "HEAD")
+if rc:
+    stop("no base branch to compare with (looked for %s), so nothing was checked" % baseref, 1)
+since = out.decode().strip()
+
+
+def git_out(*args):
+    rc, out = git("--literal-pathspecs", *args)
+    if rc:
+        stop("git %s failed, so nothing was checked" % args[0], 1)
+    return out
+
+
+def names(*args):  # -z: names arrive as they are on disk, whatever core.quotePath says
+    return set(n for n in git_out(*args).split(b"\0") if n)
+
+
+tracked = names("diff", "--name-only", "--no-renames", "--no-relative", "-z", since, "--")
+untracked = names("ls-files", "--others", "--exclude-standard", "--full-name", "-z")
+
+
+def is_test(name):
+    # __tests__ splits to "tests" here, so it needs no entry of its own.
+    parts = set(re.split(r"[/._-]", name.lower()))
+    return bool(parts & {"test", "tests", "spec", "specs", "e2e"}
+                or re.search(r"(Test|Tests|Spec)\.[^./]+$", name))
+
+
+def is_candidate(name):
+    if name.startswith(b"docs/") or not is_test(name.decode("utf-8", "replace")):
+        return False
+    try:  # plain files only: git holds a link, not the file behind it
+        return stat.S_ISREG(os.lstat(os.path.join(os.fsencode(root), name)).st_mode)
+    except OSError:
+        return False
+
+
+def renames():  # new name -> old name
+    fields = iter(git_out("diff", "--name-status", "-M", "--no-relative", "-z", since, "--").split(b"\0"))
+    found = {}
+    for status in fields:
+        if status[:1] in (b"R", b"C"):
+            old = next(fields)
+            found[next(fields)] = old
+        elif status:
+            next(fields)
+    return found
+
+
+def added_lines(*paths):  # what the working tree holds that the base's did not
+    out = git_out("diff", "-U0", "--text", "--no-color", "--no-ext-diff", "--no-textconv",
+                  "-M", "--ignore-all-space", "--no-relative", since, "--", *paths)
+    added, in_hunk = [], False
+    for line in out.decode("utf-8", "replace").split("\n"):
+        if line.startswith("@@"):
+            in_hunk = True
+        elif line.startswith("diff "):
+            in_hunk = False
+        elif in_hunk and line.startswith("+"):
+            added.append(line[1:])
+    return "\n".join(added)
+
+
+# git sees a move that is not staged as a lost file and an untracked one. To
+# pair them, mark the untracked tests "to be added" in a copy of the index; the
+# real index is left alone.
+scratch = tempfile.TemporaryDirectory()
+new_tests = sorted(n for n in untracked if is_candidate(n))
+if new_tests:
+    index = os.path.join(root, os.fsdecode(git_out("rev-parse", "--git-path", "index").rstrip(b"\n")))
+    copy = os.path.join(scratch.name, "index")
+    if os.path.exists(index):
+        shutil.copy2(index, copy)  # keeps the time git compares files against
+    git_env["GIT_INDEX_FILE"] = copy
+    git_out("-c", "core.sparseCheckout=false", "add", "--intent-to-add", "--", *new_tests)
+renamed = renames()
+
+
+missing = list(cases)
+for name in sorted(tracked | untracked):
+    if not missing:
+        break
+    if not is_candidate(name):
+        continue
+    try:
+        if name in renamed:
+            body = added_lines(renamed[name], name)
+        elif name in untracked:
+            body = read(os.path.join(os.fsencode(root), name))
+        else:
+            body = added_lines(name)
+    except OSError:
+        continue
+    # A whole token: C5.1 is not C5.10, C5.1x, XC5.1 or C5.1.2.
+    missing = [c for c in missing
+               if not re.search(r"(?<!\w)(?<!\w\.)%s(?!\w|\.\w)" % re.escape(c[1]), body)]
+
+if not missing:
+    print("All %d cases are named in a test." % len(cases))
+    sys.exit(0)
+for _, ident, text in missing:
+    print(("%s %s" % (ident, text)).rstrip())
+print("%d of %d cases have no test" % (len(missing), len(cases)))
+sys.exit(1)
+PY
+}
+
 cmd_debt() {
   # Deterministic debt-marker ledger: `se-debt: <ceiling>, <upgrade trigger>`
   # left in a comment marks a deliberate shortcut. Only matched right after a
@@ -2288,6 +2499,7 @@ case "${1:-status}" in
   teardown) shift; cmd_teardown "$@" ;;
   debt)     cmd_debt ;;
   deliverables) cmd_deliverables; exit $? ;;
+  cases)    shift; cmd_cases "$@"; exit $? ;;
   decisions) shift; cmd_decisions "$@"; exit $? ;;
   context)  cmd_context ;;
   plans)    cmd_plans ;;
