@@ -327,6 +327,11 @@ malformed cases file.
   refused; an unexpected error exits 2; more spellings of "leave the cases
   files out" are let through for reviewers; `se cases` follows renames and
   ignores whitespace-only changes.
+- After an automated security check: the hook never prunes or writes
+  through a link. A seen-state folder that is a link is left alone, only
+  files the hook made are pruned, and a store reached through a link that
+  leaves the checkout is ignored by the hook and refused by the commands
+  (`FACTS_DIR` still names a store anywhere).
 - Creating the store adds `.se/` to the main checkout's `.git/info/exclude`
   when `.se` is not already ignored, so no commit is needed.
 - The cases file also carries a `## What already exists` section (one line

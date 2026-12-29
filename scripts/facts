@@ -5,6 +5,7 @@ import functools
 import json
 import os
 import re
+import stat
 import sys
 
 KINDS = ("pitfall", "behaviour")
@@ -92,6 +93,11 @@ class Place:
             self.main = main_checkout(cwd, *found)
             self.common = found[2]
         self.store = override or os.path.join(self.main, ".se", "knowledge")
+        # A checkout can carry .se as a link; its target is not ours to read, write or prune.
+        if not override and os.path.realpath(self.store) != os.path.join(
+                os.path.realpath(self.main), ".se", "knowledge"):
+            raise Stop("%s is reached through a link that leaves the checkout; "
+                       "set FACTS_DIR to use it" % self.store)
 
 
 def today():
@@ -908,14 +914,22 @@ def context_text(path, items, cap=CAP):
 def prune_seen(folder):
     import datetime
     oldest = datetime.date.fromisoformat(today()) - datetime.timedelta(days=KEEP_DAYS)
+    if os.path.islink(folder):
+        return
     try:
         names = os.listdir(folder)
     except OSError:
         return
     for name in names:
+        # only what remember() made: its own names, plain files, never a link's target
+        if not re.fullmatch(r"[0-9a-f]{32}", name):
+            continue
         path = os.path.join(folder, name)
         try:
-            if datetime.date.fromtimestamp(os.lstat(path).st_mtime) < oldest:
+            found = os.lstat(path)
+            if not stat.S_ISREG(found.st_mode):
+                continue
+            if datetime.date.fromtimestamp(found.st_mtime) < oldest:
                 os.unlink(path)
         except OSError as error:
             warn("old seen-state %s stays: %s" % (name, error.strerror))
@@ -924,6 +938,8 @@ def prune_seen(folder):
 def seen_before(record, path):
     """Whether this agent was already shown the path. Unreadable counts as not."""
     line = json.dumps(path)
+    if os.path.islink(os.path.dirname(record)) or os.path.islink(record):
+        return False
     try:
         with open(record, encoding="utf-8") as handle:
             return line in handle.read().splitlines()
@@ -935,9 +951,14 @@ def seen_before(record, path):
 
 
 def remember(record, path):
+    folder = os.path.dirname(record)
+    if os.path.islink(folder):
+        warn("the seen-state folder is a link, so nothing is written there")
+        return
     try:
-        os.makedirs(os.path.dirname(record), exist_ok=True)
-        with open(record, "ab") as handle:
+        os.makedirs(folder, exist_ok=True)
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(record, flags, 0o644), "ab") as handle:
             handle.write((json.dumps(path) + "\n").encode("ascii"))
     except OSError as error:
         warn("the seen-state cannot be written: %s" % error.strerror)

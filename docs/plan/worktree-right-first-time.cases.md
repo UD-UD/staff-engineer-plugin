@@ -86,6 +86,7 @@ Each case is named, by its id, in the test that proves it.
 - C9.18 guard replaces a confirmed behaviour's guards, keeps the old ones in history, and refuses a guard that does not exist, a pitfall, a candidate and a closed item
 - C9.19 the checkout a file belongs to is found from the file itself: a session standing in the main checkout that edits a file inside a worktree is shown that file's items
 - C9.20 a shell command that names a file with confirmed items, as a word or after > or >>, shows them once, as a Read of that file would; a command that names no existing file costs no git call
+- C9.21 the hook never prunes or writes through a link: a seen-state folder that is a link is left alone, only files the hook made are pruned, and a store reached through a link out of the checkout is ignored by the hook and refused by the commands
 
 ## Step 10
 - C10.1 the pr step runs se cases and facts check and opens no pull request while either exits non-zero

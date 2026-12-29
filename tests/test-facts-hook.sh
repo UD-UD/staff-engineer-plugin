@@ -394,21 +394,21 @@ r=$(newrepo c15)
 confirmed "$r" pitfall live scripts/se "Live."
 seen="$r/.se/knowledge/.seen"
 mkdir -p "$seen"
-: >"$seen/ancient"
-: >"$seen/recent"
-touch -t 200001010000 "$seen/ancient"
+: >"$seen/00000000000000000000000000000001"
+: >"$seen/00000000000000000000000000000002"
+touch -t 200001010000 "$seen/00000000000000000000000000000001"
 read_file "$r" tests/guard.sh
-assert_eq "C9.15 seen-state older than seven days is pruned" "$([ -e "$seen/ancient" ] && echo there)" ""
-assert_eq "C9.15 newer seen-state is kept" "$([ -e "$seen/recent" ] && echo there)" there
-: >"$seen/eight"
-: >"$seen/six"
-touch -t 202603121200 "$seen/eight"
-touch -t 202603141200 "$seen/six"
+assert_eq "C9.15 seen-state older than seven days is pruned" "$([ -e "$seen/00000000000000000000000000000001" ] && echo there)" ""
+assert_eq "C9.15 newer seen-state is kept" "$([ -e "$seen/00000000000000000000000000000002" ] && echo there)" there
+: >"$seen/00000000000000000000000000000008"
+: >"$seen/00000000000000000000000000000006"
+touch -t 202603121200 "$seen/00000000000000000000000000000008"
+touch -t 202603141200 "$seen/00000000000000000000000000000006"
 export FACTS_TODAY=2026-03-20
 read_file "$r" tests/guard.sh
 unset FACTS_TODAY
 assert_eq "C9.15 FACTS_TODAY decides the age" \
-  "$([ -e "$seen/eight" ] && echo eight)$([ -e "$seen/six" ] && echo six)" six
+  "$([ -e "$seen/00000000000000000000000000000008" ] && echo eight)$([ -e "$seen/00000000000000000000000000000006" ] && echo six)" six
 rm -rf "$seen"
 mkdir "$seen"
 chmod 555 "$seen"
@@ -677,6 +677,40 @@ for cmd in "fd -E '*.cases.md' foo" "git status && fdfind -E .se/knowledge foo" 
   hook "$r" Bash "$(obj command "$cmd")" s1 se:staff-reviewer r1
   assert_eq "C12.26 a reviewer may leave files out: $cmd" "$rc $out" "0 "
 done
+
+# ---- C9.21 the seen-state and the store are never followed through a link
+r=$(newrepo c21)
+confirmed "$r" pitfall live scripts/se "Live."
+victim=$(mktemp -d)
+: >"$victim/old-notes.txt"
+: >"$victim/0000000000000000000000000000000a"
+touch -t 200001010000 "$victim/old-notes.txt" "$victim/0000000000000000000000000000000a"
+ln -s "$victim" "$r/.se/knowledge/.seen"
+read_file "$r" scripts/se s-link
+assert_eq "C9.21 a seen-state that is a link exits 0 and still delivers" "$rc $(shown)" "0 live"
+assert_eq "C9.21 nothing is pruned or written through a linked seen-state" \
+  "$(ls "$victim" | tr '\n' ' ')" "0000000000000000000000000000000a old-notes.txt "
+rm "$r/.se/knowledge/.seen"
+seen="$r/.se/knowledge/.seen"
+mkdir "$seen"
+: >"$seen/keep-me.txt"
+touch -t 200001010000 "$seen/keep-me.txt"
+ln -s "$victim/old-notes.txt" "$seen/0000000000000000000000000000000b"
+read_file "$r" tests/guard.sh s-link2
+assert_eq "C9.21 only files the hook made are pruned: another name stays" "$([ -e "$seen/keep-me.txt" ] && echo there)" there
+assert_eq "C9.21 a link in the seen-state is never followed" "$([ -e "$victim/old-notes.txt" ] && echo there)" there
+r=$(newrepo c21b)
+confirmed "$r" pitfall live scripts/se "Live."
+mv "$r/.se" "$victim/se-outside"
+ln -s "$victim/se-outside" "$r/.se"
+read_file "$r" scripts/se s-link3
+assert_eq "C9.21 a store reached through a link out of the checkout is not read by the hook" "$rc $(shown)" "0 "
+assert_eq "C9.21 and the hook writes nothing there" "$([ -e "$victim/se-outside/knowledge/.seen" ] && echo there)" ""
+run "$r" list
+assert_eq "C9.21 the commands refuse such a store" "$rc" 2
+FACTS_DIR="$victim/se-outside/knowledge" run "$r" list
+assert_eq "C9.21 FACTS_DIR may still name a store elsewhere" "$rc" 0
+rm -rf "$victim"
 
 printf 'RESULT pass=%s fail=%s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
