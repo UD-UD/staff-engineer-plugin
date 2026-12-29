@@ -21,6 +21,9 @@ Code's native location. Prefer the native mechanism: it already follows this
 plugin's rules (branches from fresh `origin/<default-branch>`, refuses to
 discard uncommitted work at teardown).
 
+When the work is a task on the project board, name the worktree exactly as the
+task, so `se board` can match them.
+
 - **From a Claude Code session**: use the `EnterWorktree` tool with a short
   name (letters, digits, dashes — anything else blurs the session-to-directory
   mapping `se` relies on). It creates `.claude/worktrees/<name>` on branch

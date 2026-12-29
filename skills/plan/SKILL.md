@@ -98,8 +98,13 @@ ordering — because independence becomes parallelism at execution time.
 ## Output
 
 Present the plan under these headings: **Problem**, **Approach** (chosen +
-alternatives considered), **Files touched**, **Non-goals**, **Risks**,
+alternatives considered), **Files**, **Test plan**, **Non-goals**, **Risks**,
 **Steps**.
+
+- **Files** — every file to create or change, one line each: the path,
+  create or change, and why this change needs it.
+- **Test plan** — what proves each behaviour works, and at which level
+  (unit, integration, end to end).
 
 Alongside the plan, offer an adversarial pass in one line: "Want me to check
 this plan for sins before you approve?" On yes, call the Skill tool with
@@ -160,6 +165,10 @@ Once approved, in projects using the standard layout:
   but the file is the plan — one that lives only in a page is found again
   only by searching transcripts. If this session cannot write there, give
   the user the path and the text to save.
+- The saved plan keeps `## Files` and `## Test plan` as headings of their
+  own, neither left empty. `se board` reads them: a task shows as
+  Engineering ready only when both are filled and every checklist item
+  carries its `verify:`.
 - End the plan file with a `## TODO` checklist: one `- [ ]` item per
   implementation step. **Implementation does not start until this checklist
   exists.** Check items off as each step completes (with a one-line note when

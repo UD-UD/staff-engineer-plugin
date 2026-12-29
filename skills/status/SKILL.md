@@ -7,6 +7,9 @@ description: Status - "where was I", "what's in flight", "resume work", "which w
 
 The board is deterministic — never re-derive by hand what the script prints.
 
+`se` is the view of worktrees and sessions. Questions about what is planned,
+ready or in review across epics are answered by `se board` (the `board` skill).
+
 1. Run `se` (on PATH when the plugin is installed; fallback:
    `"${CLAUDE_PLUGIN_ROOT}/scripts/se"`). Show its output to the user verbatim.
 2. Everything it prints comes from durable on-disk state (git, TODO
