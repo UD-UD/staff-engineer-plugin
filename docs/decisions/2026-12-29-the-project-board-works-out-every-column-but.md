@@ -1,5 +1,8 @@
 ## 2026-12-29 — The project board works out every column but one
 
+**See also:** 2026-12-29-a-board-card-has-a-short-id-and.md, which adds ids, the order of
+Prioritised, and one card that follows its work through every column.
+
 **Decided.** `se board` shows epics and tasks in six columns (Idea, Prioritised, Engineering
 ready, In progress, In review, Done). Five of them nobody ever sets: a card's column is worked
 out on every read from what already exists, which is the epic file, the task's plan, its

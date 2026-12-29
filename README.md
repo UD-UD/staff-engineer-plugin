@@ -251,44 +251,96 @@ one document and an agent opens only what it needs:
 
 ### The project board
 
-`se` shows worktrees. `se board` shows the work: every epic and its tasks in
-six columns.
+`se` shows worktrees. `se board` shows the work, as cards in six columns.
 
 ```text
-se board · fancy-chat · 3 epic(s) · 5 task(s)
+se board · staff-engineer · 6 epic(s) · 4 task(s)
 
 IDEA (1)
-  ship                                 promote a merged change through each environment
+  SE-008  ship                                 promote a merged change through each environment
 
-PRIORITISED (1)
-  environments / env-scan              plan started. Not ready: no test plan, 2 steps without verify
+PRIORITISED (3)
+  SE-007  teach-se-what-dev-test-and           Teach se what dev, test and staging are
+  SE-005  environments / env-scan              plan started. Not ready: no test plan, 2 steps without verify
+  SE-004  quieter-status-view                  Show less for worktrees that are idle
 
 ENGINEERING READY (1)
-  environments / agent-slices          7 steps, test plan, files listed
+  SE-009  environments / agent-slices          3 waves, 7 steps, test plan, files listed
 
 IN PROGRESS (1)
-  release / checks-and-prompts         3 of 6 steps done
+  SE-002  search-past-decisions                3 of 6 steps done
+      SE-002.1  wave 1  done  2 of 2  Find the decision files
+      SE-002.2  wave 2  in progress  1 of 2  Search them by word
+      SE-002.3  wave 3  waiting  0 of 2  Show the matches
 
 IN REVIEW (1)
-  release / cleanup-in-one-go          pull request 21
+  SE-010  release / cleanup-in-one-go          pull request 21
 
 DONE (1)
-  release / teardown-gate
+  SE-011  release / teardown-gate
   and 8 earlier finished plans
 ```
 
-You write an idea down and say when it is prioritised. Everything after that
-is worked out, and nobody sets a status.
+You write an idea down, say when it is prioritised, and put the prioritised
+ones in order. Every other column is worked out, and nobody sets a status.
 
 ```bash
 se board add "Teach se what dev, test and staging are"   # a new idea
 se board prioritise teach-se-what-dev-test-and            # Idea -> Prioritised
 se board deprioritise teach-se-what-dev-test-and          # and back
+se board rank SE-004 1       # to the top: "SE-004 is now 1 of 3 in Prioritised"
+se board next                # the cards with a step waiting
+se board card SE-002         # everything about one card
+se board prefix SE           # the letters ids start with
 ```
 
+**Ids.** Every card has a short id that is never used again. The letters are
+the project's initials (`fancy-chat` gives `FC`) until you set your own.
+`prioritise` and `deprioritise` take an id as well as a name, and a card's
+name works wherever an id does. A cloud session reads the board but gives out
+no new ids.
+
+**Order.** The order of Prioritised is yours. A newly prioritised card goes to
+the bottom, and a task you have not ranked stands where its epic stood.
+
+**What is next.** `se board next` lists work already started first (in review,
+in progress, engineering ready), then Prioritised in your order. Each line
+gives the id, the column, the step and the name:
+
+```text
+SE-010  in review          review pull request 21; the merge is yours  (release / cleanup-in-one-go)
+SE-002  in progress        carry on with wave 2  (search-past-decisions)
+SE-009  engineering ready  build wave 1  (environments / agent-slices)
+```
+
+**One card.** `se board card SE-002` prints its column and why, the next step
+and the words that start it (`work on SE-002`), the command that resumes its
+last Claude session (`cd <worktree> && claude --resume <session id>`), the
+idea's text, the waves and their steps, the plan's files and test plan, the
+decisions, architecture docs and tests the work changed, and the pull request.
+A finished card whose branch is gone is read from its filed plan and merged
+pull request.
+
+**Waves.** While a card is In progress, each `Wave N:` group in its plan's
+`## TODO` shows under it with its own count. Nobody types them in. A wave
+line may carry a short title after the colon (`Wave 2: Search them by word`);
+the plan skill writes one, and the board shows it in place of "Wave 2".
+
+**In a session.** Say "work on SE-002" and `/se:board` does the one step the
+card's column calls for, through the skill that owns it, with every approval
+gate kept. Planning starts from the idea's text. A follow-up found mid-work is
+offered to the board as a new idea, added only on your yes. Plain `se` marks a
+worktree that is a card with one dim line, `card SE-002 · <name>`.
+
 An idea is an epic file, `.se/epics/<name>.md` in the main checkout (git
-ignores the folder): a title, a paragraph of intent and, once you break it
-down, a task list. Prioritising adds one `Prioritised:` line to that file.
+ignores the folder): a title and a paragraph of intent. Prioritising adds one
+`Prioritised:` line to it. The idea stays one card all the way to Done: name
+its worktree exactly after it (branch `worktree-<name>`). It is planned while
+it sits in Prioritised. Once that branch exists, `prioritise` and
+`deprioritise` refuse, because the plan decides the column.
+
+An idea too big for one pull request can list tasks instead. Each task is then
+a card with its own worktree of the same name.
 
 ```markdown
 # Environments
@@ -300,8 +352,7 @@ Teach se what dev, test and staging are in each project.
 - agent-slices: give each agent the part it needs
 ```
 
-A task is one worktree with the same name. The script checks these rules
-from the top and the first that fits wins:
+The script checks these rules from the top and the first that fits wins:
 
 | Column | A card lands here when |
 |---|---|
@@ -309,10 +360,11 @@ from the top and the first that fits wins:
 | In review | it has an open pull request (without `gh`: the branch is pushed and every plan step is ticked) |
 | In progress | its branch or worktree changes a file that is not a test, a plan or a decision record |
 | Engineering ready | its plan has a filled `## Test plan`, a filled `## Files`, and `verify:` on every step |
-| Prioritised | an epic lists it and nothing above fits (a plan that is not ready says what is missing), or you prioritised an idea that has no task list yet |
-| Idea | the epic has no task list and you have not prioritised it |
+| Prioritised | nothing above fits, and it is a task, an idea you prioritised or an idea with a worktree (a plan that is not ready says what is missing) |
+| Idea | the idea has no task list and no worktree, and you have not prioritised it |
 
 Engineering ready only reports. Nothing stops a builder from starting early.
+A ready card says how many waves it has.
 
 **One board for everything.** Any repository where `se` runs is added to
 `~/.se/projects`, so `se board --all` prints every project on the machine and
@@ -326,9 +378,19 @@ Engineering ready only reports. Nothing stops a builder from starting early.
 - Nothing opens by itself. Claude opens the board only when you ask
   (`/se:board`).
 - On the page you can add an idea (the plus in the Idea column opens a box
-  for its title and details), and drag an idea between Idea and
-  Prioritised (or use the button on its card). Nothing else can be changed
-  there: the other four columns follow the work.
+  for its title and details), drag an idea between Idea and Prioritised (or
+  use the button on its card), and sort Prioritised by dragging a card or with
+  its up and down buttons. An idea dragged into Prioritised lands where you
+  drop it. Nothing else can be changed there.
+- Cards show their ids, and an In progress card shows its waves as small cards
+  inside it, plus its session id with a button that copies the resume command.
+- Click a card's title for a side panel about that card. It is written to be
+  read by you, not by a builder: the plan's `## In plain words` section shows
+  as "What this does", each check of its test plan shows as one plain
+  sentence, and its files show as names marked new or changed. Waves, files
+  and decisions open and close. A plan written before this has no plain
+  section, so its test plan sits in a closed row. You cannot edit from the
+  panel or start a session from the page.
 - The page never leaves your machine, and its server takes a change only from
   its own page.
 
@@ -338,8 +400,8 @@ off the board.
 **Other machines and cloud sessions.** `.se/` is a plain ignored folder until
 you run `se board sync` in a project. That saves the folder to a `se-board`
 branch of the project's repository and pushes it; a cloud session or another
-machine runs the same command and gets the same epics. It never forces a
-push. If two machines changed the same line it stops, keeps yours and pushes
+machine runs the same command and gets the same epics, ids and order. It never
+forces a push. If two machines changed the same line it stops, keeps yours and pushes
 nothing. The branch shows in the repository's branch list.
 
 ### The guardrails in action
@@ -438,10 +500,10 @@ update only when the version changes.
 | `/se:commit` | Atomic conventional commits; secret/debug-tag scan; no attribution, no bypasses |
 | `/se:pr` | Self-reviewed PR with why-focused description and risk callouts |
 | `/se:status` | Runs `se` and helps act on its anomalies |
-| `/se:board` | The project board: writes down an idea as an epic, breaks an epic into tasks, and opens or reads the one board when you ask, never by itself |
+| `/se:board` | The project board: writes down an idea as an epic, breaks an epic into tasks, does a card's next step on "work on SE-002", and opens or reads the one board when you ask, never by itself |
 | `/se:handoff` | Leaving your desk: writes the plan's Handoff note, commits open work you have seen, runs `se handoff` to push and print the cloud route; in the cloud, hands back the same way |
 | `/se:retro` | User-invoked look-back at the session/branch; classifies each finding as mechanical (a guard rule, `se` verb, or test) or judgement (a principle or skill edit) |
-| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name> [<name> …]` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal of one or several worktrees — no pull needed first, with a checked backup of the files `worktree.json` lists under `backup`); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed and plan drafts waiting to be built; `se deliverables` checks that the files a plan promises are committed; `se decisions` finds past decisions, checks new ones and splits an old single-file log; `se handoff` / `se pickup` push a branch to a cloud session and fast-forward its work back, refusing anything unsafe; `se codex` reports whether the Codex CLI is installed and logged in; `se board` shows epics and tasks in six computed columns, for one project, for all (`--all`), or on one local page (`open`) — all zero LLM tokens |
+| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name> [<name> …]` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal of one or several worktrees — no pull needed first, with a checked backup of the files `worktree.json` lists under `backup`); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed and plan drafts waiting to be built; `se deliverables` checks that the files a plan promises are committed; `se decisions` finds past decisions, checks new ones and splits an old single-file log; `se handoff` / `se pickup` push a branch to a cloud session and fast-forward its work back, refusing anything unsafe; `se codex` reports whether the Codex CLI is installed and logged in; `se board` shows cards in six computed columns (`next`, `card`, `rank`, `prefix`), for one project, for all (`--all`), or on one local page (`open`) — all zero LLM tokens |
 
 **Optional Codex second opinion.** When the Codex CLI is installed and
 logged in (`se codex` says `ready`), `/se:plan`, `/se:pr`, `/se:review` and
@@ -575,7 +637,10 @@ First draft, evolving fast. Honest edges:
   on the page shows at once.
 - The board's "test file" rule knows common names only (`tests/`, `test/`,
   `__tests__/`, `*.test.*`, `*.spec.*`, `test_*`, `*_test.*`); a project
-  that names tests differently shows a task as In progress too early.
+  that names tests differently shows a card as In progress too early.
+- Two machines that each give out ids before syncing can give one number to
+  two cards. The sync then stops on `.se/ids` for you to settle.
+- Nothing blocks building a card that is not ready.
 - Builder file-scope discipline is instruction-enforced, not mechanical.
 - So are the stage gates (principle 4): a hook can't tell approval from
   silence, so they live in the principles and skills, not in a script.
