@@ -13,13 +13,28 @@ fast: explain why, surface the risk, and arrive pre-reviewed.
 ### 1. Self-review first
 
 Review the **full branch diff against the base branch**
-(`git diff <base>...HEAD`), not just the last commit — use the plugin's
+(`git diff <base>...HEAD -- . ':(exclude)*.cases.md'`, which keeps the case
+lists away from the reviewer), not just the last commit — use the plugin's
 `review` skill / staff-reviewer agent for this, without its Codex offer —
 step 3 makes one combined offer instead. Never pass the reviewer the
 session's reasoning or why the author believes it works. Fix blockers before
 opening the PR. A PR opened with known defects wastes the reviewer's pass.
 
-**Done when:** the reviewer's report is in hand and every Blocker is fixed.
+Once the reviewer's report is in hand, capture what was learned. Propose
+each should-fix finding as a pitfall, and each new behaviour, with the test
+that guards it, as a behaviour. Write them as candidates:
+
+```
+"${CLAUDE_PLUGIN_ROOT}/scripts/facts" add --kind pitfall|behaviour --id <id> \
+  --about <path glob> --evidence <finding or commit> [--guards <test path::text>] "<claim>"
+```
+
+Show them to the user in chat, at most 15 at a time, and run
+`facts confirm <id>` only for the ones the user says yes to. Nothing from
+this is ever passed to a reviewer.
+
+**Done when:** the reviewer's report is in hand, every Blocker is fixed, and
+what was learned has been put to the user.
 
 ### 2. Sanity-check the branch
 
@@ -39,9 +54,44 @@ opening the PR. A PR opened with known defects wastes the reviewer's pass.
   or a new entry in `docs/decisions.md` once `docs/decisions/` exists. Shorten
   an entry by moving test results and build notes to the plan file, never by
   dropping the why.
+- Every case has a test: run `"${CLAUDE_PLUGIN_ROOT}/scripts/se" cases`. It
+  exits 1 on a case id that no line the branch added to a test file names, and 2 on a malformed cases
+  file. Write the missing test or fix the file, and open no pull request while
+  either exits non-zero: this check or the next one.
+- No confirmed behaviour lost its test: run
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/facts" check`. Exit 2 is a broken store
+  file; fix the file it names. Exit 1 means the branch removed a test that
+  guards a confirmed behaviour. For each entry in `removed_guards`
+  (`"${CLAUDE_PLUGIN_ROOT}/scripts/facts" check --json`), dispatch a new
+  `peer` agent, never the agent that reviewed the branch, with exactly four
+  inputs: the behaviour (its id and claim), its evidence, the removed guard
+  (and whether the file or the text is gone), and the diff command. The
+  evidence is that item's in `facts list --json`; the diff command is
+  `git diff <base>...HEAD -- . ':(exclude)docs/plan'` run from the repository
+  root, which leaves the
+  plan files out. Never pass it the session's reasoning, the plan or the
+  review. A ruling with no cited `file:line`, or with neither verdict as its
+  first line, counts as `REMOVAL DOES NOT MAKE SENSE`.
+  `not_on_branch` entries are guards this branch never had: they stop
+  nothing and need no ruling.
+  If the check says nothing could be compared, run it again with
+  `--base <base>`.
+  - On `REMOVAL MAKES SENSE` (for every removed guard of that behaviour),
+    carry the ruling into the PR's Risk section, and:
+    - if the ruling has `STILL GUARDED BY:` lines, the behaviour stays and
+      only its guard changes: run
+      `"${CLAUDE_PLUGIN_ROOT}/scripts/facts" guard <id> --guards "<path>::<text>" --by peer --why "<its line for the owner>"`,
+      with one `--guards` flag per `STILL GUARDED BY:` line;
+    - otherwise the behaviour is gone on purpose: run
+      `"${CLAUDE_PLUGIN_ROOT}/scripts/facts" close <id> --by peer --why "<its line for the owner>"`.
+  - On `REMOVAL DOES NOT MAKE SENSE` the pull request stays stopped: show the
+    user the ruling. The ways forward are to restore the test, or the user's
+    own decision to close the behaviour (`facts close <id> --by owner
+    --why "<their reason>"`). Never open the PR around it.
 
 **Done when:** tests pass, the diff is clean, the commit history reads
-well, and `se deliverables` and `se decisions check` exit 0.
+well, and `se deliverables`, `se decisions check`, `se cases` and
+`facts check` exit 0.
 
 ### 3. Offer a sin check (+ Codex)
 
@@ -92,6 +142,8 @@ What could break, what to watch after merge, any rollback note.
 Migrations, config changes, and compat concerns go here explicitly.
 Sins accepted as risk (step 3, or the plan file's `## Accepted risks`) are
 named here.
+Behaviours closed by a peer ruling (step 2) are named here with the reason,
+and how to overrule: `facts reopen <id> --why "…"`.
 ```
 
 Include screenshots or before/after output for anything user-visible.
@@ -123,7 +175,9 @@ go-ahead** before creating it. Then:
    branch's own plan (`docs/plan/<branch>.md`, the name the `plan` skill
    gave it) and every `file` line of `"${CLAUDE_PLUGIN_ROOT}/scripts/se"
    plans` — finished plans whose branch merged or is gone — into
-   `docs/plan/archive/` with `git mv` (create the folder first), and commit
+   `docs/plan/archive/` with `git mv` (create the folder first). For each
+   plan, its cases file (`docs/plan/<branch>.cases.md`), when there is one,
+   moves with it. Commit
    them alone: `docs: file finished plans into docs/plan/archive/`. An
    `ask` line (a plan left with open items) is shown to the user, never
    moved. Plans are filed, never deleted, and stay editable in the archive;
