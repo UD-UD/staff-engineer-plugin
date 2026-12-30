@@ -30,8 +30,9 @@ and plan under discussion, not only plan files.
 - If the project uses the board (`.se/epics` exists in the main checkout) and
   this worktree is one of its cards
   (`"${CLAUDE_PLUGIN_ROOT}/scripts/se" board card <worktree name>` prints it),
-  start the Problem from the idea's text there, in the user's words, say in the
-  plan which card it is, and ask only what the idea leaves open.
+  the idea's text on the card is the objective: start the Problem from it, in
+  the user's words, and say in the plan which card it is. The grill round in
+  step 3 still runs and asks only what the idea leaves open.
 
 ### 2. Homework
 
@@ -190,7 +191,7 @@ You judge when the discussion is concluded. All three must hold: the user has
 replied to the plan as it now stands, none of your own questions is unanswered
 and the user's last message brought no new correction. Then state
 the conclusion in a few lines and write the plan once, in the same turn, to
-`scratchpad/plan-draft-<name>.md`. In the main checkout the board and
+`scratchpad/plan-draft-<name>.md`. In the main checkout the status view and
 `se plans` list it; a draft written inside a worktree is not listed.
 
 Never write in the turn that first shows the plan, or that shows a changed plan:
@@ -230,9 +231,9 @@ Once approved, in projects using the standard layout:
   first and this flattened one second, so either resolves — but pick the
   flattened one, or two agents will disagree about where the plan lives.
 - A plan for a **different repository** than this session's is saved in that
-  repository as `scratchpad/plan-draft-<name>.md`; its board and `se plans`
-  list it until a worktree picks it up. A doc or page may present the plan,
-  but the file is the plan — one that lives only in a page is found again
+  repository as `scratchpad/plan-draft-<name>.md`; its status view and
+  `se plans` list it until a worktree picks it up. A doc or page may present
+  the plan, but the file is the plan — one that lives only in a page is found again
   only by searching transcripts. If this session cannot write there, give
   the user the path and the text to save.
 - The plan file opens, right after its title, with `## In plain words`: three

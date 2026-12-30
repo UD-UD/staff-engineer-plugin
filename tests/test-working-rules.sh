@@ -117,5 +117,29 @@ has "C4.6 examples of things made to be looked at" "$e" "screens, user flows, ap
 has "C4.6 not for a point still under discussion" "$e" "not for a point still under discussion"
 has "C4.6 says so in one line instead of publishing" "$e" "say so in one line instead of publishing"
 
+# --- C15: one flow with the board -------------------------------------------
+
+s1=$(section 1)
+has "C15.1 a card's idea is the objective" "$s1" "the idea's text on the card is the objective"
+has "C15.1 the grill round still runs for a card" "$s1" "The grill round in step 3 still runs"
+has "C15.1 the grill round asks only what the idea leaves open" "$s1" "asks only what the idea leaves open"
+
+s7=$(section 7)
+has "C15.2 the plain-words opening is still named" "$s7" '`## In plain words`'
+has "C15.2 the files section is still named" "$s7" 'keeps `## Files` and'
+has "C15.2 the test plan section is still named" "$s7" '`## Test plan` as headings of their own'
+has "C15.2 every wave still gets a title" "$s7" "Give each wave a short plain title"
+has "C15.2 the cases file is still named" "$s7" '`docs/plan/<branch-name>.cases.md`'
+
+lacks "C15.3 step 5 does not call the status view the board" "$(section 5)" 'the board and `se plans`'
+has "C15.3 step 5 names the status view" "$(section 5)" 'the status view and `se plans` list it'
+lacks "C15.3 step 7 does not call the status view the board" "$s7" 'its board and `se plans`'
+has "C15.3 step 7 names the status view" "$s7" 'its status view and `se plans` list it'
+
+# --- C13.15 -----------------------------------------------------------------
+
+has "C13.15 the board skill says sync leaves the knowledge base here" "$(flat "$root/skills/board/SKILL.md")" \
+  'The knowledge base (`.se/knowledge/`) is left out and stays on this machine.'
+
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
