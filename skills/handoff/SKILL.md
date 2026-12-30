@@ -57,6 +57,10 @@ see first, so show the files and the commit messages and wait for a yes.
 
 ### 4. Hand it over
 
+At the desk, if the project uses the board (`.se/epics` exists in the main
+checkout), first offer `se board sync` so the cloud session sees the same cards;
+the first sync in a project needs the user's yes (see the `board` skill).
+
 Run `"${CLAUDE_PLUGIN_ROOT}/scripts/se" handoff`. It refuses until everything
 is committed and the note is right; fix what it names and run it again.
 Never push around it and never force.
@@ -91,6 +95,7 @@ from its **Next**. If it refuses:
 
 - Work on the branch the session was given. Never create a worktree and never
   tear one down; both happen at the desk.
+- `se board` reads cards here but gives out no new ids.
 - No AI attribution in commits, as everywhere. If `se handoff` warns that
   commits are authored as Claude, tell the user; the fix is the environment
   variables under "One-time setup" below. Don't re-author the commits on a

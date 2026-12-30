@@ -27,6 +27,11 @@ and plan under discussion, not only plan files.
   mechanism is the right fix. **If a simpler approach exists, say so — push
   back when warranted.**
 - Identify who is affected and what "done" observably means.
+- If the project uses the board (`.se/epics` exists in the main checkout) and
+  this worktree is one of its cards
+  (`"${CLAUDE_PLUGIN_ROOT}/scripts/se" board card <worktree name>` prints it),
+  start the Problem from the idea's text there, in the user's words, say in the
+  plan which card it is, and ask only what the idea leaves open.
 
 ### 2. Homework
 
@@ -107,7 +112,10 @@ explicit approval. Never deviate from SOLID silently.
 - **Non-goals**: explicitly list what this change will *not* do. This is the
   section that prevents scope creep.
 - Prefer the smallest change that fully solves the problem. Flag any tempting
-  refactor as a separate follow-up, not part of this change.
+  refactor as a separate follow-up, not part of this change. Offer it to the
+  board as a new idea, in one line; on the user's yes run
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/se" board add --details "Found while working
+  on <id>: <what and why>" -- "<the follow-up>"`.
 - **Nothing speculative**: no features beyond what was asked, no abstractions
   for single-use code, no "flexibility" or "configurability" that wasn't
   requested, no error handling for scenarios that can't occur.
@@ -137,8 +145,13 @@ ordering — because independence becomes parallelism at execution time.
 #### Output
 
 Present the plan under these headings: **Problem**, **Approach** (chosen +
-alternatives considered), **Files touched**, **Non-goals**, **Risks**,
+alternatives considered), **Files**, **Test plan**, **Non-goals**, **Risks**,
 **Steps**.
+
+- **Files** — every file to create or change, one line each: the path,
+  create or change, and why this change needs it.
+- **Test plan** — what proves each behaviour works, and at which level
+  (unit, integration, end to end).
 
 Alongside the plan, offer an adversarial pass in one line: "Want me to check
 this plan for sins before you approve?" On yes, call the Skill tool with
@@ -222,6 +235,21 @@ Once approved, in projects using the standard layout:
   but the file is the plan — one that lives only in a page is found again
   only by searching transcripts. If this session cannot write there, give
   the user the path and the text to save.
+- The plan file opens, right after its title, with `## In plain words`: three
+  to five short sentences for the user on what changes for them, what stays
+  the same and how we will know it works. No file names, commands or jargon.
+  The board shows it on the card.
+- The saved plan keeps `## Files` and `## Test plan` as headings of their
+  own, neither left empty. `se board` reads them: a card shows as
+  Engineering ready only when both are filled and every checklist item
+  carries its `verify:`.
+  - `## Test plan`: each check is a top-level list item, one plain sentence
+    saying what must be true for the user ("An idea added on the page is
+    still there after a restart."). The builder's how (level, fixtures,
+    fakes) goes in an indented item under it; the board shows only the
+    sentence.
+  - `## Files`: one row or item per file, saying new or changed and why; the
+    board shows the name and new or changed.
 - End the plan file with a `## TODO` checklist: one `- [ ]` item per
   implementation step. **Implementation does not start until this checklist
   exists.** Check items off as each step completes (with a one-line note when
@@ -241,14 +269,18 @@ Once approved, in projects using the standard layout:
   while one is not `ok`. Name the file itself where you can: a folder is
   `ok` only when every file in it is committed, ignored ones included.
 - Group the checklist into **waves**: steps in the same wave are independent
-  (disjoint files, no ordering between them); waves run in order.
+  (disjoint files, no ordering between them); waves run in order. Each wave
+  shows on the board as a sub-card of the card, so make it a piece of work a
+  person would recognise. Give each wave a short plain title after the colon,
+  eight words at most, in words the user would use, with no file names or
+  commands; the board shows it on the wave's sub-card.
 
   ```markdown
   ## TODO
-  Wave 1 (parallel):
+  Wave 1 (parallel): Tests and notes for the limit
   - [ ] 1. failing tests for limit + burst   → verify: red for the right reason
   - [ ] 2. request-flow architecture note    → verify: shim pointers current
-  Wave 2:
+  Wave 2: Turn away requests over the limit
   - [ ] 3. token-bucket middleware           → verify: tests green
   ```
 

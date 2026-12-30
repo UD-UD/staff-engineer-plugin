@@ -105,6 +105,11 @@ review should still tell the user where you looked.
 
 Report first; apply fixes only when the user asks.
 
+For findings the user chooses to leave for later, offer in one line to put them
+on the board; on the user's yes run `"${CLAUDE_PLUGIN_ROOT}/scripts/se" board
+add --details "Found while working on <id>: <what and why>" --
+"<the follow-up>"`.
+
 ## Plan conformance
 
 Separately from severity-ranked findings, check the diff against the plan

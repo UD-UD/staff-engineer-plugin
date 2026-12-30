@@ -44,6 +44,8 @@ assert_true() { # desc [ test-expr result ]
 
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
+# Fixtures must not reach ~/.se when this file runs on its own.
+export SE_HOME="$tmpdir/se-home"
 
 # --- fixture: main repo -----------------------------------------------------
 main="$tmpdir/main"

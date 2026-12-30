@@ -21,6 +21,10 @@ Code's native location. Prefer the native mechanism: it already follows this
 plugin's rules (branches from fresh `origin/<default-branch>`, refuses to
 discard uncommitted work at teardown).
 
+When the work is a card on the project board, name the worktree exactly as the
+card's name (shown by `"${CLAUDE_PLUGIN_ROOT}/scripts/se" board card <id>`), so
+the card follows the work.
+
 - **From a Claude Code session**: use the `EnterWorktree` tool with a short
   name (letters, digits, dashes — anything else blurs the session-to-directory
   mapping `se` relies on). It creates `.claude/worktrees/<name>` on branch

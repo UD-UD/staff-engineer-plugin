@@ -8,6 +8,57 @@ release first.
 
 ### Added
 
+- Project board: `se board` shows a project's epics and tasks in six columns
+  (Idea, Prioritised, Engineering ready, In progress, In review, Done). An
+  epic is a small file, `.se/epics/<name>.md` in the main checkout, and each
+  card's column is worked out from the task's plan, branch and pull request.
+  Worktrees no epic lists show under "No epic".
+- `se board add <text>` writes an idea down as a new epic file
+  (`--details <text>` adds a paragraph under its title).
+  `se board prioritise <name>` moves an idea to Prioritised and
+  `se board deprioritise <name>` moves it back: one `Prioritised:` line in
+  the epic file.
+- One board for every project: any repository where `se` runs is listed in
+  `~/.se/projects`. `se board --all` prints them all, and
+  `se board forget <name>` takes one off.
+- One board page: `se board open` shows every project on a local page. It can
+  be run from any session any number of times: one server ever runs, and a
+  browser tab opens only when none is open. `se board stop` ends the server.
+  Nothing opens by itself. On the page you can add an idea (title and
+  details, from the plus in the Idea column) and drag an idea
+  between Idea and Prioritised; the other columns follow the work.
+- `se board sync` saves a project's `.se/` folder to a `se-board` branch of
+  its repository, so cloud sessions and other machines see the same epics.
+  It never forces a push, and when two machines changed the same line it
+  stops with nothing lost. Until it is run in a project, nothing leaves the
+  machine.
+- `/se:board`: write down an idea, break an epic into tasks, and open or
+  read the board when asked.
+- Every card has a short id such as `SE-002` that is never used again. The
+  letters are the project's initials; `se board prefix <letters>` sets them.
+- One card follows the work: a worktree named after an idea is that idea's
+  card, from Idea through to Done. It is planned while in Prioritised.
+- `se board rank <id> <place>` sets the order of Prioritised. On the page,
+  drag a card or use its up and down buttons.
+- A plan's waves show as sub-cards, each with its own count, inside a card
+  that is In progress. A wave line in the plan may carry a short title
+  (`Wave 2: Sort the Prioritised column`), which the board shows; the plan
+  skill writes one for every wave.
+- A plan may open with `## In plain words`, a few plain sentences that the
+  card panel shows as "What this does". In such a plan each check of the test
+  plan is one plain sentence, with the builder's how-to indented under it; the
+  panel shows the plain sentences. The plan skill writes plans this way.
+- `se board card <id>` shows everything about one card: why it is where it
+  is, the next step, the command that resumes its last session, the idea, the
+  waves and steps, the plan's files and test plan, the decisions, docs and
+  tests the work changed, and the pull request. On the page, click a card's
+  title.
+- `se board next` lists the cards with a step waiting, started work first.
+- A card with a saved Claude session shows it; an In progress card on the
+  page has a button that copies the resume command.
+- Say "work on SE-002" in a session and it does that card's next step, with
+  every approval gate kept. A follow-up found mid-work is offered as a new
+  idea.
 - `facts`, a knowledge base for each project: one small file per confirmed
   pitfall or behaviour in `.se/knowledge/`, a git-ignored folder in the main
   checkout that every worktree shares. Verbs: `about`, `list`, `add`,
@@ -37,6 +88,11 @@ release first.
 
 ### Changed
 
+- `/se:plan` saves plans with a `## Files` section (each file and why) and a
+  `## Test plan` section. The board reads both to tell whether a task is
+  ready for a builder.
+- The status view prints one line pointing at `se board` when the project
+  has epics, and one line under each worktree that is a card.
 - `/se:plan` is "discuss first, write once": objective, homework, a short
   grill round as a fixed step, findings and the plan in chat, then one write
   when the discussion is concluded and one page when the plan is ready for

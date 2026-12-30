@@ -5,7 +5,7 @@
 # ~/.claude/projects session transcripts), so it is correct after a reboot.
 # Live claude processes are an optional overlay, never the source of truth.
 #
-# usage: se [status|env|baseline|teardown <name> [<name> …]|debt|deliverables|cases|decisions|context|plans|handoff|pickup|codex|help]
+# usage: se [status|env|baseline|teardown <name> [<name> …]|debt|deliverables|cases|decisions|context|plans|handoff|pickup|codex|board|help]
 #
 #   SE_COLOR=auto|always|never
 #                     color the output; auto (default) colors only when
@@ -120,11 +120,60 @@
 #                     SE_CODEX=off (in settings `env`) prints `codex: off` and
 #                     exits 1 without looking, so no skill offers Codex;
 #                     unset or `ask` is the default; anything else exits 1.
+#   board [--records]
+#                     project board: the epics in .se/epics/<name>.md (main
+#                     checkout) and the tasks under their `## Tasks`, each in
+#                     idea, prioritised, engineering ready, in progress, in
+#                     review or done, worked out from its branch, plan and pull
+#                     request; worktrees no epic lists are shown apart.
+#                     --records prints one tab-separated line per card.
+#                     Every card has a short id (SE-002) kept in .se/ids and
+#                     never used again. An idea with no task list is one card,
+#                     and a worktree named after it is that card. A plan's
+#                     waves show under a card being built (SE-002.2 is wave 2).
+#   board card <id>   everything about one card: its column and why, the next
+#                     step, the command that resumes its last session, the
+#                     idea, the plan's waves, steps, files and test plan, the
+#                     decisions, architecture docs and tests its work changed,
+#                     and its pull request. A name works in place of an id.
+#   board next        the cards with a step waiting: work already started
+#                     first, then prioritised in its order.
+#   board rank <id> <place>
+#                     the order of the prioritised column, kept in .se/order:
+#                     moves a card to that place, 1 being the top. A newly
+#                     prioritised card goes to the bottom, and a task with no
+#                     place of its own stands where its epic stood.
+#   board prefix [<letters>]
+#                     the letters ids start with: the project's initials, or
+#                     the word given here, kept in .se/prefix.
+#   board add <text>
+#   board prioritise <name>
+#   board deprioritise <name>
+#                     the two things the board cannot work out. add writes the
+#                     idea down as a new epic file, named after its first six
+#                     words (add --details <text> -- <text> puts a paragraph
+#                     under the title). prioritise moves an epic that has no tasks yet from
+#                     idea to prioritised, as one `Prioritised:` line in its
+#                     file; deprioritise takes the line out again.
+#   board --all [--records]
+#   board forget <name>
+#                     every repository se has run in, listed in ~/.se/projects
+#                     (SE_HOME moves that folder; cloud sessions add nothing).
+#                     --all prints all their boards; forget <name> (folder name
+#                     or full path) keeps one off. Both work anywhere.
+#   board sync        keeps .se/ on a se-board branch of this repository: commits
+#                     your edits, takes in others' and pushes the branch to origin.
+#   board open
+#   board stop
+#                     one board page for every project, in one browser tab: safe to
+#                     run from any session, any number of times; nothing opens
+#                     by itself. stop ends its server. SE_BOARD_PORT moves it
+#                     from port 7373. Both work anywhere.
 #   help              this text
 set -u
 
 case "${1:-status}" in
-  status|env|baseline|teardown|debt|deliverables|cases|decisions|context|plans|handoff|pickup|codex) ;;
+  status|env|baseline|teardown|debt|deliverables|cases|decisions|context|plans|handoff|pickup|codex|board) ;;
   help|-h|--help)
     # From line 2 to the first line that is not a comment, minus that line —
     # the usage block defines its own end, so editing it never silently
@@ -175,6 +224,516 @@ cmd_codex() {
   echo "codex: ready ($(codex --version 2>/dev/null))"
 }
 
+trunc() { # string maxlen
+  local s=$1 n=$2
+  if [ "${#s}" -gt "$n" ]; then printf '%s~' "${s:0:$((n - 1))}"; else printf '%s' "$s"; fi
+}
+
+board_heading() { printf '\n%s%s (%d)%s\n' "$C_BOLD" "$1" "$2" "$C_RESET"; }
+
+board_row() { # label note [id]
+  local label note=$2 id=${3:+$3  }
+  if [ -z "$note" ]; then printf '  %s%s\n' "$id" "$(trunc "$1" 36)"; return 0; fi
+  printf -v label '%-36s' "$(trunc "$1" 36)"
+  printf '  %s%s %s\n' "$id" "$label" "$note"
+}
+
+# With "all" as $2 the view is one project's part of `--all`: only the columns
+# that hold something, so many projects fit on a screen.
+board_view() { # records [all]
+  local kind col epic task note id rest column words i count older=0 sep=$'\x1f'
+  local repo="" epics=0 tasks=0 all=${2:-}
+  local cols=() epic_of=() task_of=() notes=() ids=()
+  local wave_card=() wave_n=() wave_done=() wave_all=() wave_title=()
+  # Tabs are IFS white space, so `read` would swallow an empty field: split on a
+  # separator that is not.
+  while IFS=$sep read -r kind col epic task note id rest; do
+    case "$kind" in
+      META) repo=$col epics=$task tasks=$note ;;
+      CARD) cols+=("$col") epic_of+=("$epic") task_of+=("$task") notes+=("$note") ids+=("$id") ;;
+      WAVE) wave_card+=("$col") wave_n+=("$epic") wave_done+=("$task") wave_all+=("$note") wave_title+=("$id") ;;
+      OLDER) older=$col ;;
+    esac
+  done <<< "${1//$'\t'/$sep}"
+
+  if [ -n "$all" ] && [ "${#cols[@]}" -eq 0 ] && [ "$older" -eq 0 ]; then
+    printf '%sse board · %s · nothing on the board%s\n' "$C_BOLD" "$repo" "$C_RESET"
+    return 0
+  fi
+  printf '%sse board · %s · %d epic(s) · %d task(s)%s\n' "$C_BOLD" "$repo" "$epics" "$tasks" "$C_RESET"
+  [ -n "$all" ] || [ "$epics" -gt 0 ] || printf 'no epics yet: add one with se board add <text>\n'
+
+  for column in "idea:IDEA" "prioritised:PRIORITISED" "ready:ENGINEERING READY" "progress:IN PROGRESS" "review:IN REVIEW" "done:DONE"; do
+    count=0
+    for ((i = 0; i < ${#cols[@]}; i++)); do
+      [ "${cols[$i]}" = "${column%%:*}" ] && [ -n "${epic_of[$i]}" ] && count=$((count + 1))
+    done
+    if [ -n "$all" ] && [ "$count" -eq 0 ]; then
+      [ "${column%%:*}" = "done" ] && [ "$older" -gt 0 ] || continue
+    fi
+    board_heading "${column#*:}" "$count"
+    for ((i = 0; i < ${#cols[@]}; i++)); do
+      [ "${cols[$i]}" = "${column%%:*}" ] && [ -n "${epic_of[$i]}" ] || continue
+      board_row "${epic_of[$i]}${task_of[$i]:+ / ${task_of[$i]}}" "${notes[$i]}" "${ids[$i]}"
+      [ "${column%%:*}" != "progress" ] || board_waves_under "${ids[$i]}"
+    done
+    if [ "${column%%:*}" = "done" ] && [ "$older" -gt 0 ]; then
+      words="plans"
+      [ "$older" != 1 ] || words="plan"
+      printf '  %sand %d earlier finished %s%s\n' "$C_DIM" "$older" "$words" "$C_RESET"
+    fi
+  done
+
+  count=0
+  for ((i = 0; i < ${#cols[@]}; i++)); do [ -n "${epic_of[$i]}" ] || count=$((count + 1)); done
+  [ "$count" -gt 0 ] || return 0
+  board_heading "NO EPIC" "$count"
+  for ((i = 0; i < ${#cols[@]}; i++)); do
+    [ -z "${epic_of[$i]}" ] || continue
+    case "${cols[$i]}" in
+      ready) words="engineering ready" ;;
+      progress) words="in progress" ;;
+      review) words="in review" ;;
+      *) words=${cols[$i]} ;;
+    esac
+    board_row "${task_of[$i]}" "$words${notes[$i]:+, ${notes[$i]}}" "${ids[$i]}"
+    [ "${cols[$i]}" != "progress" ] || board_waves_under "${ids[$i]}"
+  done
+}
+
+# A plan's waves are sub-cards of the card being built. Reads board_view's lists.
+board_waves_under() { # card id
+  local w
+  [ -n "$1" ] || return 0
+  for ((w = 0; w < ${#wave_card[@]}; w++)); do
+    [ "${wave_card[$w]}" = "$1" ] || continue
+    printf '      %s.%s  wave %s  %s  %s of %s%s\n' "$1" "${wave_n[$w]}" "${wave_n[$w]}" \
+      "$(board_wave_state "${wave_done[$w]}" "${wave_all[$w]}")" "${wave_done[$w]}" "${wave_all[$w]}" \
+      "${wave_title[$w]:+  ${wave_title[$w]}}"
+  done
+}
+
+board_wave_state() { # ticked total -> done / in progress / waiting
+  if [ "$1" = "$2" ]; then printf 'done'
+  elif [ "$1" != 0 ]; then printf 'in progress'
+  else printf 'waiting'
+  fi
+}
+
+# --- the common file: every repository se has run in --------------------------
+# One main-checkout path per line; a leading `!` marks a forgotten one. It sits
+# outside any repository so one board can show them all.
+
+projects_file() { # -> path; exit 1 when there is no home to put it in
+  [ -n "${SE_HOME:-${HOME:-}}" ] || return 1
+  printf '%s/projects' "${SE_HOME:-$HOME/.se}"
+}
+
+# The lines whose folder still exists, each once.
+projects_live() { # file
+  local line seen=$'\n'
+  [ -f "$1" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -d "${line#\!}" ] || continue
+    case "$seen" in *$'\n'"$line"$'\n'*) continue ;; esac
+    seen="$seen$line"$'\n'
+    printf '%s\n' "$line"
+  done < "$1"
+}
+
+# Replaced by rename, so a session reading meanwhile never sees half a file.
+projects_write() { # file lines
+  local tmp="$1.$$"
+  [ -d "${1%/*}" ] || mkdir -p "${1%/*}" || return 1
+  printf '%s\n' "$2" > "$tmp" && mv -f "$tmp" "$1" && return 0
+  rm -f "$tmp"
+  return 1
+}
+
+register_project() { # main checkout
+  local file line live listed="" stale=""
+  # A cloud machine's paths mean nothing on the owner's.
+  [ "${CLAUDE_CODE_REMOTE:-}" != "true" ] || return 0
+  [ -d "$1" ] || return 0
+  file=$(projects_file) || return 0
+  if [ -e "$file" ]; then
+    # A file that cannot be read must not be replaced by one line.
+    [ -f "$file" ] && [ -r "$file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+      [ -d "${line#\!}" ] || stale=1
+      [ "${line#\!}" != "$1" ] || listed=1
+    done < "$file"
+  fi
+  [ -z "$listed" ] || [ -n "$stale" ] || return 0
+  live=$(projects_live "$file")
+  if [ -z "$listed" ]; then
+    [ -z "$live" ] || live="$live"$'\n'
+    live="$live$1"
+  fi
+  projects_write "$file" "$live"
+}
+
+# The .se folder is the owner's, never the project's: keep it out of git status
+# without touching a tracked file.
+board_exclude() { # [folder]
+  local common folder=${1:-.se}
+  [ -d "$main_checkout/$folder" ] || return 0
+  git -C "$main_checkout" check-ignore -q "$folder" && return 0
+  common=$(git -C "$main_checkout" rev-parse --git-common-dir) || return 0
+  case "$common" in /*) ;; *) common="$main_checkout/$common" ;; esac
+  # check-ignore never matches a folder with tracked files, so look at the file.
+  grep -qxF "$folder/" "$common/info/exclude" 2>/dev/null && return 0
+  mkdir -p "$common/info"
+  [ -z "$(tail -c 1 "$common/info/exclude" 2>/dev/null)" ] || echo >> "$common/info/exclude"
+  echo "$folder/" >> "$common/info/exclude"
+}
+
+# One project's records, asked of this same script run inside it, or one ERROR
+# record so a broken project cannot hide the others.
+project_records() { # path
+  local self=$0 errfile out reason=""
+  case "$self" in /*) ;; *) self="$PWD/$self" ;; esac
+  errfile=$(mktemp 2>/dev/null) || errfile=/dev/null
+  if out=$(cd "$1" 2>"$errfile" && "$BASH" "$self" board --records 2>"$errfile") && [ -n "$out" ]; then
+    printf '%s\n' "$out"
+  else
+    IFS= read -r reason < "$errfile"
+    reason=${reason:-could not be read}
+    printf 'ERROR\t%s\t%s\n' "$1" "${reason//$'\t'/ }"
+  fi
+  [ "$errfile" = /dev/null ] || rm -f "$errfile"
+}
+
+cmd_board_all() { # [--records]
+  local mode=view file line records sep="" found=() i name reason
+  if [ "${1:-}" = "--records" ]; then mode=records; shift; fi
+  if [ $# -gt 0 ]; then
+    echo "se board: unknown argument '$1' (try: se help)" >&2
+    return 2
+  fi
+  if file=$(projects_file); then
+    while IFS= read -r line; do
+      case "$line" in ""|"!"*) ;; *) found+=("$line") ;; esac
+    done < <(projects_live "$file")
+  fi
+  if [ "${#found[@]}" -eq 0 ]; then
+    if [ "${CLAUDE_CODE_REMOTE:-}" = "true" ]; then
+      echo "se board --all: a cloud session keeps no project list; se board prints this project's board"
+    else
+      echo "no projects yet: run se inside a repository to add it"
+    fi
+    return 0
+  fi
+  for ((i = 0; i < ${#found[@]}; i++)); do
+    records=$(project_records "${found[$i]}")
+    if [ "$mode" = "records" ]; then printf '%s\n' "$records"; continue; fi
+    printf '%s' "$sep"
+    sep=$'\n'
+    case "$records" in
+      "ERROR"$'\t'*)
+        name=$(basename "${found[$i]}")
+        reason=${records##*$'\t'}
+        printf '%sse board · %s · could not be read: %s%s\n' "$C_BOLD" "$name" "$reason" "$C_RESET"
+        ;;
+      *) board_view "$records" all ;;
+    esac
+  done
+}
+
+cmd_board_forget() { # name-or-path
+  local want=${1:-} file="" live="" line out="" seen=$'\n' matches=()
+  if [ $# -ne 1 ] || [ -z "$want" ]; then
+    echo "usage: se board forget <name>" >&2
+    return 2
+  fi
+  [ "$want" = "/" ] || want=${want%/}
+  if file=$(projects_file); then live=$(projects_live "$file"); fi
+  while IFS= read -r line; do
+    case "$line" in ""|"!"*) continue ;; esac
+    if [ "$line" = "$want" ] || [ "${line##*/}" = "$want" ]; then matches+=("$line"); fi
+  done <<< "$live"
+  if [ "${#matches[@]}" -eq 0 ]; then
+    echo "se board forget: no project named '$want' (se board --all lists them)" >&2
+    return 1
+  fi
+  if [ "${#matches[@]}" -gt 1 ]; then
+    echo "se board forget: more than one project is named '$want':" >&2
+    printf '  %s\n' "${matches[@]}" >&2
+    echo "give the full path" >&2
+    return 1
+  fi
+  while IFS= read -r line; do
+    [ "$line" != "${matches[0]}" ] || line="!$line"
+    case "$seen" in *$'\n'"$line"$'\n'*) continue ;; esac
+    seen="$seen$line"$'\n'
+    out="$out${out:+
+}$line"
+  done <<< "$live"
+  if ! projects_write "$file" "$out"; then
+    echo "se board forget: could not write $file" >&2
+    return 1
+  fi
+  echo "forgot ${matches[0]}: it stays off the board until its ! line is removed from $file"
+}
+
+# GNU form first: GNU stat reads BSD's `-f %m` as "file system of the files
+# `%m` and $1", prints that and fails, so the fallback's number would land
+# after it. BSD stat rejects `-c` without printing anything.
+mtime_epoch() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
+
+# --- the board page: one server, one window -----------------------------------
+# The port is what keeps it to one: only one server can bind it, and /ping
+# says whether it is ours and how many pages are looking at it.
+
+# This script's real path: it is often run through a symlink, and the plugin
+# files sit beside the target, not beside the link.
+se_real_path() {
+  local self=$0 link
+  while [ -L "$self" ]; do
+    link=$(readlink "$self")
+    case "$link" in /*) self=$link ;; *) self="$(dirname "$self")/$link" ;; esac
+  done
+  printf '%s/%s' "$(cd "$(dirname "$self")" && pwd -P)" "$(basename "$self")"
+}
+
+board_settings() {
+  local file
+  board_port=${SE_BOARD_PORT:-7373}
+  board_url="http://127.0.0.1:$board_port/"
+  if ! file=$(projects_file); then
+    echo "se board: set HOME or SE_HOME" >&2
+    return 1
+  fi
+  board_home=${file%/*}
+  board_se=$(se_real_path)
+  board_root=${board_se%/*/*}
+  local tool
+  for tool in curl python3; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      echo "se board: $tool is needed for the board page and is not installed" >&2
+      return 1
+    fi
+  done
+}
+
+# 0: the board answers (sets ping_body, ping_pid, ping_pages); 1: nothing
+# listens; 2: the port is held by something else.
+board_ping() {
+  local out rc re
+  # A proxy set for the outside world must not be asked about this machine.
+  out=$(curl -s -m 2 --noproxy '*' "${board_url}ping" 2>/dev/null)
+  rc=$?
+  [ "$rc" -ne 7 ] || return 1
+  [ "$rc" -eq 0 ] || return 2
+  re='"app": *"se-board"'
+  [[ $out =~ $re ]] || return 2
+  re='"version": *"([^"]*)"'
+  [[ $out =~ $re ]] || return 2
+  ping_body=$out
+  re='"pid": *([0-9]+)'
+  [[ $out =~ $re ]] || return 2
+  ping_pid=${BASH_REMATCH[1]}
+  re='"pages": *([0-9]+)'
+  [[ $out =~ $re ]] || return 2
+  ping_pages=${BASH_REMATCH[1]}
+}
+
+board_foreign() {
+  echo "se board: port $board_port is held by something that is not the board; stop it, or set SE_BOARD_PORT" >&2
+}
+
+# Both wait up to 5 seconds; board_wait_page takes other tries of 0.1 s.
+board_wait_up() {
+  local i
+  for ((i = 0; i < 50; i++)); do
+    board_ping && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+board_wait_page() { # [tries]
+  local i
+  for ((i = 0; i < ${1:-50}; i++)); do
+    board_ping && [ "$ping_pages" -gt 0 ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# Only ever called right after board_ping named the pid as the board's.
+board_kill() {
+  local pid=$ping_pid i rc
+  [ "$pid" -gt 1 ] && kill "$pid" 2>/dev/null
+  for ((i = 0; i < 50; i++)); do
+    board_ping
+    rc=$?
+    # Another session may already have started the next server on the port.
+    if [ "$rc" -eq 1 ] || { [ "$rc" -eq 0 ] && [ "$ping_pid" != "$pid" ]; }; then return 0; fi
+    sleep 0.1
+  done
+  echo "se board: the server (pid $pid) did not stop" >&2
+  return 1
+}
+
+board_start() {
+  mkdir -p "$board_home" || return 1
+  # Its own process group, so what ends this command, terminal or Claude
+  # session does not take the server with it.
+  (
+    set -m
+    cd "$board_home" || exit 1
+    nohup python3 "$board_root/board/server.py" --port "$board_port" --se "$board_se" \
+      </dev/null >>"$board_home/board.log" 2>&1 &
+  )
+  # Whoever won the port: a board another session started is just as good.
+  board_wait_up && return 0
+  echo "se board: the server did not start; see $board_home/board.log" >&2
+  return 1
+}
+
+board_launch() { # -> 0 when a browser was asked to open the page
+  if command -v open >/dev/null 2>&1; then
+    open "$board_url" </dev/null >/dev/null 2>&1 && return 0
+  fi
+  command -v xdg-open >/dev/null 2>&1 || return 1
+  # It may stay in the foreground as long as the browser it starts.
+  xdg-open "$board_url" </dev/null >/dev/null 2>&1 &
+}
+
+board_already_open() { echo "the board is already open: $board_url"; }
+
+board_unlock() { rmdir "$board_lock" 2>/dev/null; }
+
+# Two sessions asking at once must still get one window.
+board_window() {
+  local made
+  board_lock="$board_home/opening"
+  mkdir -p "$board_home" || return 1
+  if ! mkdir "$board_lock" 2>/dev/null; then
+    made=$(mtime_epoch "$board_lock")
+    if [ -n "$made" ] && [ $(($(date +%s) - made)) -lt 15 ]; then
+      board_wait_page
+      board_already_open
+      return 0
+    fi
+    # Left over from a crash, or released a moment ago.
+    rmdir "$board_lock" 2>/dev/null
+    if ! mkdir "$board_lock" 2>/dev/null; then
+      echo "se board: could not take $board_lock" >&2
+      return 1
+    fi
+  fi
+  trap board_unlock EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  # The page may have connected between the first ping and the lock.
+  if board_ping && [ "$ping_pages" -gt 0 ]; then
+    board_already_open
+  elif board_launch; then
+    # Held until the page connects, so a session asking meanwhile waits.
+    board_wait_page
+    echo "board: $board_url"
+  else
+    echo "open this address in a browser: $board_url"
+    echo "board: $board_url"
+  fi
+  board_unlock
+  trap - EXIT INT TERM
+}
+
+# Why the running board must give way to this copy, or nothing. An older copy
+# never replaces a newer board, unless that board's own files are gone.
+board_stale() { # this copy's version
+  # -I: the current folder is a project's, and its json.py must not be imported.
+  python3 -I -c '
+import json, os, re, sys
+running, own = json.loads(sys.argv[1]), sys.argv[2]
+def numbers(version):
+    return [int(n) for n in re.findall(r"\d+", version)]
+if numbers(running["version"]) < numbers(own):
+    print("was %s, now %s" % (running["version"], own))
+elif running.get("root") and not os.path.isfile(os.path.join(running["root"], "board", "server.py")):
+    print("its folder is gone")
+' "$ping_body" "$1"
+}
+
+cmd_board_open() {
+  local rc own why="" had_pages=0 started=""
+  if [ $# -gt 0 ]; then
+    echo "se board: unknown argument '$1' (try: se help)" >&2
+    return 2
+  fi
+  if [ "${CLAUDE_CODE_REMOTE:-}" = "true" ]; then
+    echo "se board: there is no page in a cloud session; se board prints this project's board" >&2
+    return 1
+  fi
+  board_settings || return 1
+  own=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$board_root/.claude-plugin/plugin.json" | head -1)
+  board_ping
+  rc=$?
+  if [ "$rc" -eq 2 ]; then board_foreign; return 1; fi
+  [ "$rc" -ne 0 ] || why=$(board_stale "$own")
+  if [ -n "$why" ]; then
+    had_pages=$ping_pages
+    board_kill || return 1
+    rc=1
+  fi
+  if [ "$rc" -eq 1 ]; then
+    board_start || return 1
+    started=1
+  fi
+  [ -z "$why" ] || echo "restarted the board ($why)"
+  # A window left open reconnects by itself (the stream asks for 1 s), so a
+  # server this call started gets a moment before it counts as having none.
+  if [ -n "$started" ]; then
+    if [ "$had_pages" -gt 0 ]; then board_wait_page; else board_wait_page 20; fi
+    board_ping
+  fi
+  if [ "$ping_pages" -gt 0 ]; then
+    board_already_open
+    return 0
+  fi
+  board_window
+}
+
+cmd_board_stop() {
+  if [ $# -gt 0 ]; then
+    echo "se board: unknown argument '$1' (try: se help)" >&2
+    return 2
+  fi
+  board_settings || return 1
+  board_ping
+  case $? in
+    1) echo "the board is not running" ;;
+    2) board_foreign; return 1 ;;
+    *) board_kill || return 1
+       echo "board stopped" ;;
+  esac
+}
+
+# The page and the views across projects need no repository of their own, but
+# one they are run in joins the list like any other.
+register_here() {
+  local main
+  git rev-parse --show-toplevel >/dev/null 2>&1 || return 0
+  # The first checkout that has files: a bare clone lists itself first and has none.
+  main=$(git worktree list --porcelain 2>/dev/null | awk '
+    /^worktree / { path = substr($0, 10) }
+    /^branch / || $0 == "detached" { print path; exit }')
+  [ -z "$main" ] || register_project "$main"
+}
+if [ "${1:-}" = "board" ]; then
+  case "${2:-}" in
+    # --records is the board server's own read, run from the home folder: a
+    # home folder that is a repository is not a project.
+    --all) shift 2; [ "${1:-}" = "--records" ] || register_here >/dev/null 2>&1; cmd_board_all "$@"; exit $? ;;
+    forget) shift 2; cmd_board_forget "$@"; exit $? ;;
+    open) shift 2; register_here >/dev/null 2>&1; cmd_board_open "$@"; exit $? ;;
+    stop) shift 2; cmd_board_stop "$@"; exit $? ;;
+  esac
+fi
+
 # codex needs no repo state, so it runs before the git-root lookup below.
 if [ "${1:-}" = "codex" ]; then
   cmd_codex
@@ -190,26 +749,31 @@ root=$(git rev-parse --show-toplevel 2>/dev/null) || {
 base=$(git -C "$root" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')
 base=${base:-main}
 
-# Only teardown judges "merged" against a fresh origin: a PR merged on GitHub
-# is invisible until origin/<base> is fetched, and the board must stay instant
-# and offline. Best effort, never prompts, never hangs; only the base branch is
-# fetched, so no local branch or working tree moves.
-if [ "${1:-}" = "teardown" ] && git -C "$root" remote | grep -qFx origin; then
-  # ssh must never prompt or hang, but only for this one fetch: the setting is
-  # an env prefix on that command, never exported (it would override the
-  # user's core.sshCommand and reach preDelete hooks). A caller's own
-  # GIT_SSH_COMMAND is passed through untouched, and so is GIT_SSH unless
-  # core.sshCommand is set (git would use that, not GIT_SSH). Askpass is removed
-  # (env and core.askPass) so git fails cleanly instead of trying empty
-  # credentials; helpers and ssh keys still work, askpass-only tokens do not.
+# git against a remote that never prompts and never hangs. ssh is told so only
+# for this one command: the setting is an env prefix on it, never exported (it
+# would override the user's core.sshCommand and reach preDelete hooks). A
+# caller's own GIT_SSH_COMMAND is passed through untouched, and so is GIT_SSH
+# unless core.sshCommand is set (git would use that, not GIT_SSH). Askpass is
+# removed (env and core.askPass) so git fails cleanly instead of trying empty
+# credentials; helpers and ssh keys still work, askpass-only tokens do not.
+git_unprompted() { # git args, run in $root
+  local cfg_ssh fetch_env
   cfg_ssh=$(git -C "$root" config core.sshCommand 2>/dev/null)
   fetch_env=(GIT_TERMINAL_PROMPT=0)
   if [ -z "${GIT_SSH_COMMAND:-}" ] && { [ -n "$cfg_ssh" ] || [ -z "${GIT_SSH:-}" ]; }; then
     fetch_env+=("GIT_SSH_COMMAND=${cfg_ssh:-ssh} -oBatchMode=yes -oConnectTimeout=5")
   fi
-  if ! env -u GIT_ASKPASS -u SSH_ASKPASS "${fetch_env[@]}" \
-      git -C "$root" -c core.askPass= -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 \
-      fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base" </dev/null >/dev/null 2>&1; then
+  env -u GIT_ASKPASS -u SSH_ASKPASS "${fetch_env[@]}" \
+    git -C "$root" -c core.askPass= -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 \
+    "$@" </dev/null
+}
+
+# Only teardown judges "merged" against a fresh origin: a PR merged on GitHub
+# is invisible until origin/<base> is fetched, and the board must stay instant
+# and offline. Best effort, and only the base branch is fetched, so no local
+# branch or working tree moves.
+if [ "${1:-}" = "teardown" ] && git -C "$root" remote | grep -qFx origin; then
+  if ! git_unprompted fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base" >/dev/null 2>&1; then
     if git -C "$root" rev-parse --verify -q "origin/$base" >/dev/null 2>&1; then
       stale_ref="origin/$base"
     else
@@ -225,11 +789,6 @@ else
 fi
 
 now=$(date +%s)
-
-# GNU form first: GNU stat reads BSD's `-f %m` as "file system of the files
-# `%m` and $1", prints that and fails, so the fallback's number would land
-# after it. BSD stat rejects `-c` without printing anything.
-mtime_epoch() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
 
 rel_age() { # epoch -> 5m / 3h / 2d
   local diff=$(( now - ${1:-0} ))
@@ -275,11 +834,6 @@ session_dir() { # absolute path -> project dir (may not exist)
     fi
   fi
   printf '%s' "$base/$strict"
-}
-
-trunc() { # string maxlen
-  local s=$1 n=$2
-  if [ "${#s}" -gt "$n" ]; then printf '%s~' "${s:0:$((n - 1))}"; else printf '%s' "$s"; fi
 }
 
 # The worktree a session actually worked in, or nothing. Claude Code keeps
@@ -483,11 +1037,19 @@ cur=""
 while IFS= read -r line; do
   case "$line" in
     "worktree "*) cur=${line#worktree } ;;
-    "branch refs/heads/"*) paths+=("$cur"); branches+=("${line#branch refs/heads/}") ;;
-    detached) paths+=("$cur"); branches+=("(detached)") ;;
+    "branch refs/heads/"*|detached)
+      # <main>/.se is the board's own checkout (se board sync), not work in flight.
+      [ "$cur" != "${paths[0]:-}/.se" ] || continue
+      b=${line#branch refs/heads/}
+      [ "$line" != "detached" ] || b="(detached)"
+      paths+=("$cur"); branches+=("$b")
+      ;;
   esac
 done < <(git -C "$root" worktree list --porcelain)
 main_checkout=${paths[0]:-$root}
+# Silent: keeping the list must never change what a command prints or returns.
+register_project "$main_checkout" >/dev/null 2>&1
+board_exclude >/dev/null 2>&1
 
 # The memory folder Claude Code uses for this repo (it may not exist). Every
 # worktree shares one, under the main checkout's project folder, unless
@@ -757,6 +1319,47 @@ resume_launch() {
   fi
 }
 
+# Fills sess_id, sess_when, sess_title, sess_owner and sess_home: every recent
+# session of every checkout, for the status view and the board's cards alike.
+gather_sessions() {
+  local i d f t
+  SESS_READ=8
+  sess_id=() sess_when=() sess_title=() sess_owner=() sess_home=()
+  for ((i = 0; i < ${#paths[@]}; i++)); do
+    d=$(session_dir "${paths[$i]}")
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      t=$(grep -m1 -o '"aiTitle":"[^"]*"' "$d/$f" 2>/dev/null | sed 's/"aiTitle":"//; s/"$//')
+      [ -n "$t" ] || t="(untitled)"
+      sess_id+=("${f%.jsonl}")
+      sess_when+=("$(mtime_epoch "$d/$f")")
+      sess_title+=("$t")
+      sess_owner+=("$i")
+      sess_home+=("$(checkout_of "$(session_worktree "$d/$f")" "$i")")
+    done < <(/bin/ls -t "$d" 2>/dev/null | grep '\.jsonl$' | head -"$SESS_READ")
+  done
+}
+
+# The board card a branch's worktree is, as "SE-002 · epic / task", or nothing.
+# It only reads: the status view never gives out an id.
+status_card() { # branch
+  local task=${1#worktree-} n f title intent marked names lines i epic=""
+  [ "$task" != "$1" ] || task=${1#feature/}
+  n=$(board_id_n task "$task")
+  if [ -z "$n" ]; then
+    # An idea with no task list: its worktree is the idea's own card.
+    n=$(board_id_n epic "$task")
+    [ -z "$n" ] || printf '%s · %s' "$(board_id_show "$n")" "$task"
+    return 0
+  fi
+  for f in "$main_checkout"/.se/epics/*.md; do
+    [ -f "$f" ] || continue
+    board_epic_read "$f"
+    for ((i = 0; i < ${#names[@]}; i++)); do [ "${names[$i]}" != "$task" ] || epic=$(basename "$f" .md); done
+  done
+  printf '%s · %s' "$(board_id_show "$n")" "${epic:+$epic / }$task"
+}
+
 cmd_status() {
   # Live overlay: cwds of running claude sessions (empty after reboot — fine).
   running_cwds=""
@@ -779,6 +1382,9 @@ except Exception:
 
   printf '%sse · repo: %s · base: %s · %d worktree(s)%s\n' \
     "$C_BOLD" "$(basename "$root")" "$base" "${#paths[@]}" "$C_RESET"
+  epics=0
+  for f in "$main_checkout"/.se/epics/*.md; do [ ! -f "$f" ] || epics=$((epics + 1)); done
+  [ "$epics" -eq 0 ] || printf '%sboard: %d epic(s) → se board%s\n' "$C_DIM" "$epics" "$C_RESET"
   context=$(context_report)
   ctx_summary=$(printf '%s\n' "$context" | sed -n 's/^SUM	//p')
   [ -n "$ctx_summary" ] && printf '%scontext: %s%s\n' "$C_DIM" "$ctx_summary" "$C_RESET"
@@ -802,23 +1408,10 @@ except Exception:
   # Reading a folder's SESS_READ newest transcripts measures ~57ms; reading
   # every one of them ~620ms, too slow for a board that should feel instant.
   # A session older than a folder's SESS_READ newest is not offered.
-  SESS_READ=8
   SESS_SHOW=3
-
-  sess_id=() sess_when=() sess_title=() sess_owner=() sess_home=()
-  for ((i = 0; i < ${#paths[@]}; i++)); do
-    d=$(session_dir "${paths[$i]}")
-    while IFS= read -r f; do
-      [ -n "$f" ] || continue
-      t=$(grep -m1 -o '"aiTitle":"[^"]*"' "$d/$f" 2>/dev/null | sed 's/"aiTitle":"//; s/"$//')
-      [ -n "$t" ] || t="(untitled)"
-      sess_id+=("${f%.jsonl}")
-      sess_when+=("$(mtime_epoch "$d/$f")")
-      sess_title+=("$t")
-      sess_owner+=("$i")
-      sess_home+=("$(checkout_of "$(session_worktree "$d/$f")" "$i")")
-    done < <(/bin/ls -t "$d" 2>/dev/null | grep '\.jsonl$' | head -"$SESS_READ")
-  done
+  gather_sessions
+  board_pre=$(board_prefix)
+  board_ids_load
 
   for ((i = 0; i < ${#paths[@]}; i++)); do
     p=${paths[$i]} b=${branches[$i]}
@@ -894,6 +1487,8 @@ except Exception:
       "$gitcolor" "$gitpad" "$C_RESET" \
       "$todocolor" "$todopad" "$C_RESET" \
       "$nextpad" "$sess"
+    card=$(status_card "$b")
+    [ -z "$card" ] || printf '%s  card %s%s\n' "$C_DIM" "$card" "$C_RESET"
 
     # --- anomalies ---
     # "Merged" needs care: a freshly created branch's tip is reachable from
@@ -2501,6 +3096,1335 @@ cmd_context() {
   exit "$fails"
 }
 
+# --- project board: epics and their tasks in six columns --------------------
+# Nothing is stored about where a task stands. Each column is worked out from
+# the branch, its plan and its pull request, so no card can go stale.
+
+# se-debt: common test-file names only, a project where this misfiles a task
+is_test_file() { # repo-relative path
+  case "/$1" in */tests/*|*/test/*|*/__tests__/*) return 0 ;; esac
+  case "${1##*/}" in *.test.*|*.spec.*|test_*|*_test.*) return 0 ;; esac
+  return 1
+}
+
+# The checkout that has a branch checked out, or nothing.
+board_checkout() { # branch
+  local k
+  for ((k = 0; k < ${#branches[@]}; k++)); do
+    if [ "${branches[$k]}" = "$1" ] && [ -d "${paths[$k]}" ]; then
+      printf '%s' "${paths[$k]}"; return 0
+    fi
+  done
+  return 0
+}
+
+# A branch's plan text. A checkout is read from disk so ticks not yet committed
+# count; otherwise the branch tip, under the names plan_file_named tries.
+board_plan() { # branch checkout-or-empty -> text; exit 1 when there is none
+  local b=$1 p=$2 f dir name
+  if [ -n "$p" ]; then
+    f=$(plan_file_named "$p" "$b")
+    [ -n "$f" ] || return 1
+    cat "$f"
+    return 0
+  fi
+  for dir in docs/plan docs/plan/archive; do
+    for name in "${b//\//-}" "${b//[^A-Za-z0-9._-]/-}"; do
+      git -C "$main_checkout" cat-file -p "refs/heads/$b:$dir/$name.md" 2>/dev/null && return 0
+    done
+  done
+  return 1
+}
+
+# "ticked open has-test-plan has-files steps-without-verify" for a plan on
+# stdin. A step's verify: may sit on a wrapped line under it.
+board_plan_facts() {
+  awk '
+    function close_item() { if (item && !verified) unverified++; item = 0 }
+    /^## / {
+      close_item()
+      sec = ""
+      if ($0 ~ /^## Test plan[[:space:]]*$/) sec = "test"
+      if ($0 ~ /^## Files( touched)?[[:space:]]*$/) sec = "files"
+      next
+    }
+    /[^[:space:]]/ {
+      if (sec == "test") has_test = 1
+      if (sec == "files") has_files = 1
+    }
+    /^[[:space:]]*- \[[ x]\]/ {
+      close_item()
+      item = 1; verified = 0
+      if ($0 ~ /- \[x\]/) ticked++; else unticked++
+      if ($0 ~ /verify:/) verified = 1
+      next
+    }
+    item && /^[[:space:]]+[^[:space:]]/ { if ($0 ~ /verify:/) verified = 1; next }
+    /[^[:space:]]/ { close_item() }
+    END { close_item(); print ticked + 0, unticked + 0, has_test + 0, has_files + 0, unverified + 0 }
+  '
+}
+
+# True when a branch changes something other than tests, plans and decisions,
+# which are all written before any code. The working tree counts: code stays uncommitted until late in the workflow.
+board_has_code() { # branch checkout-or-empty
+  local b=$1 p=$2 fork f
+  fork=$(git -C "$main_checkout" merge-base "$baseref" "refs/heads/$b" 2>/dev/null)
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "$f" in docs/plan/*|docs/decisions/*|docs/decisions.md) continue ;; esac
+    is_test_file "$f" || return 0
+  done < <(
+    [ -z "$fork" ] || git -C "$main_checkout" diff --name-only --no-renames -z "$fork" "refs/heads/$b" | tr '\0' '\n'
+    [ -z "$p" ] || git -C "$p" status --porcelain --no-renames --untracked-files=all -z | tr '\0' '\n' | sed 's/^...//'
+  )
+  return 1
+}
+
+# True when the branch has a plan not yet filed into the archive: its work is
+# under way, even where an older task of the same name was finished.
+board_live_plan() { # branch checkout-or-empty
+  local b=$1 p=$2 name
+  for name in "${b//\//-}" "${b//[^A-Za-z0-9._-]/-}"; do
+    if [ -n "$p" ]; then
+      [ ! -f "$p/docs/plan/$name.md" ] || return 0
+    else
+      ! git -C "$main_checkout" cat-file -e "refs/heads/$b:docs/plan/$name.md" 2>/dev/null || return 0
+    fi
+  done
+  return 1
+}
+
+# The number of the first pull request in one state from any of the branches,
+# and with a commit, only one whose head is that commit.
+board_pr() { # state head-oid-or-empty branch...
+  local state=$1 oid=$2
+  shift 2
+  printf '%s\n' "$prs" | awk -F'\t' -v state="$state" -v oid="$oid" -v heads="$*" '
+    BEGIN { split(heads, h, " "); for (i in h) wanted[h[i]] = 1 }
+    ($2 in wanted) && $3 == state && (oid == "" || $4 == oid) { print $1; exit }'
+}
+
+# The one rule for what a wave header is, shared so the counts and the steps
+# cannot disagree. Strict, because prose and wrapped steps also begin "wave 2".
+board_wave_awk='
+  function wave_of(line) {
+    sub(/^[[:space:]*#]*/, "", line)
+    if (line !~ /^[Ww][Aa][Vv][Ee][[:space:]]+[0-9]+([[:space:]]*$|:| \(|\*\*)/) return ""
+    match(line, /[0-9]+/)
+    return substr(line, RSTART, RLENGTH) + 0
+  }
+  # The words after the colon of a wave header, or nothing. A note in brackets
+  # may come first; it ends at the last ")" that a colon or the line end follows.
+  function wave_title(line,   i, end) {
+    sub(/^[[:space:]*#]*/, "", line)
+    sub(/^[Ww][Aa][Vv][Ee][[:space:]]+[0-9]+\**/, "", line)
+    if (substr(line, 1, 2) == " (") {
+      for (i = 3; i <= length(line); i++)
+        if (substr(line, i, 1) == ")" && substr(line, i + 1) ~ /^[[:space:]]*(:|$)/) end = i
+      if (!end) return ""
+      line = substr(line, end + 1)
+      sub(/^[[:space:]]*/, "", line)
+    }
+    if (substr(line, 1, 1) != ":") return ""
+    line = substr(line, 2)
+    gsub(/\t/, " ", line)
+    sub(/^[[:space:]*]+/, "", line)
+    sub(/[[:space:]*]+$/, "", line)
+    line = substr(line, 1, 80)
+    sub(/ +$/, "", line)
+    return line
+  }
+'
+
+# "wave ticked total title", tab-separated, for each wave of a plan on stdin that
+# has checklist items under it, in the order of the checklist. The title is that
+# of the header the items are under. Wave 0 is a wave, hence the flag.
+board_plan_waves() {
+  awk "$board_wave_awk"'
+    /^## / { inside = 0 }
+    { w = wave_of($0) }
+    w != "" { wave = w; heading = wave_title($0); inside = 1; next }
+    inside && /^[[:space:]]*- \[[ x]\]/ {
+      if (!(wave in all)) order[++n] = wave
+      all[wave]++
+      if (title[wave] == "") title[wave] = heading
+      if ($0 ~ /- \[x\]/) ticked[wave]++
+    }
+    END {
+      for (i = 1; i <= n; i++) {
+        w = order[i]
+        print w "\t" ticked[w] + 0 "\t" all[w] (title[w] == "" ? "" : "\t" title[w])
+      }
+    }
+  '
+}
+
+# The names of the finished plans filed on the base branch, one per line.
+board_archived() {
+  git -C "$main_checkout" ls-tree --name-only "$baseref" docs/plan/archive/ 2>/dev/null |
+    sed -n 's|^docs/plan/archive/\(.*\)\.md$|\1|p' | grep -vix readme
+}
+
+# True when one of them is filed under a name this task's worktree may have had.
+# Reads archived.
+board_finished() { # task
+  local n name
+  for n in "worktree-$1" "feature/$1" "$1"; do
+    for name in "${n//\//-}" "${n//[^A-Za-z0-9._-]/-}"; do
+      case $'\n'"$archived"$'\n' in *$'\n'"$name"$'\n'*) return 0 ;; esac
+    done
+  done
+  return 1
+}
+
+# Sets card_col and card_note for one task, with the step that comes next
+# (card_next_key, card_next) and its plan's waves (card_waves). Reads prs, gh_ok
+# and archived from board_records. $2 is the task's branch, empty when it has
+# none yet.
+board_card() { # task branch intent
+  local task=$1 b=$2 intent=$3 p="" plan="" has_plan="" num tip nw first
+  local ticked=0 unticked=0 has_test=0 has_files=0 unverified=0 total=0 reasons=""
+  card_col="" card_note="" card_waves=""
+  card_next_key=none card_next=finished
+
+  [ -z "$b" ] || p=$(board_checkout "$b")
+
+  # The archived plan outlives teardown, so it is asked for by name, not branch.
+  if [ -z "$b" ] || ! board_live_plan "$b" "$p"; then
+    ! board_finished "$task" || { card_col=done; return 0; }
+  fi
+  if [ -z "$b" ]; then
+    # Torn down after a merge on GitHub: only the pull request remembers it.
+    local heads=("worktree-$task" "feature/$task" "$task")
+    num=$(board_pr OPEN "" "${heads[@]}")
+    if [ -n "$num" ]; then
+      card_col=review card_note="pull request $num"
+      card_next_key=review card_next="review pull request $num; the merge is yours"
+    elif [ -n "$(board_pr MERGED "" "${heads[@]}")" ]; then card_col=done
+    else
+      card_col=prioritised card_note=$intent
+      card_next_key=plan card_next="start its worktree and plan it"
+    fi
+    return 0
+  fi
+  if is_branch_merged "$b"; then card_col=done; return 0; fi
+  if plan=$(board_plan "$b" "$p"); then
+    has_plan=1
+    read -r ticked unticked has_test has_files unverified <<< "$(printf '%s\n' "$plan" | board_plan_facts)"
+    total=$((ticked + unticked))
+    card_waves=$(printf '%s\n' "$plan" | board_plan_waves)
+  fi
+  nw=$(printf '%s' "$card_waves" | grep -c .)
+  first=$(printf '%s\n' "$card_waves" | awk '$2 != $3 { print $1; exit }')
+
+  if [ -n "$gh_ok" ]; then
+    num=$(board_pr OPEN "" "$b")
+    if [ -n "$num" ]; then
+      card_col=review card_note="pull request $num"
+      card_next_key=review card_next="review pull request $num; the merge is yours"
+      return 0
+    fi
+    # At the merged commit only: a reused name with newer work is not done.
+    tip=$(git -C "$main_checkout" rev-parse -q --verify "refs/heads/$b")
+    if [ -n "$(board_pr MERGED "$tip" "$b")" ]; then card_col=done; return 0; fi
+  elif git -C "$main_checkout" rev-parse -q --verify "refs/remotes/origin/$b" >/dev/null 2>&1 &&
+       [ "$unticked" = 0 ] && [ "$ticked" != 0 ]; then
+    card_col=review card_note="pushed, all steps ticked"
+    card_next_key=review card_next="review it; the merge is yours"
+    return 0
+  fi
+
+  if board_has_code "$b" "$p"; then
+    card_col=progress card_note="no plan"
+    card_next_key=plan card_next="write its plan"
+    [ -n "$has_plan" ] || return 0
+    card_note="$ticked of $total steps done"
+    card_next_key=build card_next="carry on with the next open step"
+    if [ "$unticked" = 0 ] && [ "$ticked" != 0 ]; then
+      card_next_key=pr card_next="open the pull request"
+    elif [ -n "$first" ]; then
+      card_next="carry on with wave $first"
+    fi
+    return 0
+  fi
+
+  card_col=prioritised card_next_key=plan card_next="plan it"
+  if [ -z "$has_plan" ]; then card_note=$intent; return 0; fi
+  [ "$has_test" = 1 ] || reasons="$reasons, no test plan"
+  [ "$has_files" = 1 ] || reasons="$reasons, no files list"
+  if [ "$total" = 0 ]; then
+    reasons="$reasons, no checklist"
+  elif [ "$unverified" = 1 ]; then
+    reasons="$reasons, 1 step without verify"
+  elif [ "$unverified" -gt 1 ]; then
+    reasons="$reasons, $unverified steps without verify"
+  fi
+  if [ -n "$reasons" ]; then
+    card_note="plan started. Not ready: ${reasons#, }"
+    card_next="finish the plan: ${reasons#, }"
+  else
+    card_col=ready card_note="$total steps, test plan, files listed"
+    [ "$total" != 1 ] || card_note="1 step, test plan, files listed"
+    card_next_key=build card_next="build it"
+    [ "$nw" = 0 ] || card_next="build wave ${first:-1}"
+    if [ "$nw" = 1 ]; then card_note="1 wave, $card_note"; elif [ "$nw" != 0 ]; then card_note="$nw waves, $card_note"; fi
+  fi
+}
+
+# One tab-separated record; a tab or newline inside a field would shift the rest.
+board_emit() { # field...
+  local f out="" sep=""
+  for f in "$@"; do
+    f=${f//$'\t'/ }
+    out="$out$sep${f//$'\n'/ }"
+    sep=$'\t'
+  done
+  printf '%s\n' "$out"
+}
+
+# Reads one epic file into the caller's title, intent, marked, names and lines.
+board_epic_read() { # file
+  local line in_tasks="" titled=""
+  local task_re='^- ([A-Za-z0-9._-]+)(:[[:space:]]*(.*))?[[:space:]]*$'
+  local mark_re='^[Pp]rioriti[sz]ed:[[:space:]]*[^[:space:]]'
+  title="" intent="" marked="" names=() lines=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    case "$line" in
+      "## Tasks"*) in_tasks=1; continue ;;
+      "## "*) in_tasks=""; continue ;;
+      "# "*) [ -n "$titled" ] || title=${line#"# "}; titled=1; continue ;;
+      "#"*) continue ;;
+    esac
+    # The owner's own decision, and the one thing here no branch can show.
+    if [[ $line =~ $mark_re ]]; then marked=1; continue; fi
+    [ -z "$titled" ] || [ -n "$intent" ] || [ -z "${line//[[:space:]]/}" ] || intent=$line
+    if [ -n "$in_tasks" ] && [[ $line =~ $task_re ]]; then
+      names+=("${BASH_REMATCH[1]}")
+      lines+=("${BASH_REMATCH[3]}")
+    fi
+  done < "$1"
+}
+
+# --- card ids, and the order of Prioritised ------------------------------------
+# .se/ids gives every epic, task and loose worktree a number that is never used
+# again: `<n> TAB epic|task TAB <name>`. .se/order lists the numbers of ranked
+# cards from the top. Both sit beside the epics, so they sync with them.
+
+# The letters this project's ids start with: .se/prefix, or its initials.
+board_prefix() {
+  local p="" word out=""
+  [ ! -f "$main_checkout/.se/prefix" ] || IFS= read -r p < "$main_checkout/.se/prefix"
+  p=${p%$'\r'}
+  if [[ $p =~ ^[A-Z][A-Z0-9]{0,5}$ ]]; then printf '%s' "$p"; return 0; fi
+  for word in $(basename "$main_checkout" | LC_ALL=C tr '[:lower:]' '[:upper:]' | LC_ALL=C tr -c 'A-Z0-9\n' ' '); do
+    out="$out${word:0:1}"
+  done
+  out=$(printf '%s' "$out" | LC_ALL=C sed 's/^[0-9]*//')
+  printf '%s' "${out:0:4}"
+  [ -n "$out" ] || printf 'C'
+}
+
+board_ids_load() {
+  local n kind name
+  id_n=() id_kind=() id_name=()
+  [ -f "$main_checkout/.se/ids" ] || return 0
+  while IFS=$'\t' read -r n kind name || [ -n "$n" ]; do
+    [[ $n =~ ^[0-9]+$ ]] && [ -n "$name" ] || continue
+    id_n+=("$((10#$n))") id_kind+=("$kind") id_name+=("${name%$'\r'}")
+  done < "$main_checkout/.se/ids"
+}
+
+board_id_n() { # kind name -> its number, or nothing
+  local k
+  for ((k = 0; k < ${#id_n[@]}; k++)); do
+    if [ "${id_kind[$k]}" = "$1" ] && [ "${id_name[$k]}" = "$2" ]; then
+      printf '%s' "${id_n[$k]}"
+      return 0
+    fi
+  done
+}
+
+board_id_show() { # number -> SE-007, or nothing for no number
+  [ -z "$1" ] || printf '%s-%03d' "$board_pre" "$1"
+}
+
+# One writer at a time for ids and order. A lock left by a run that died is
+# taken over after ten seconds.
+board_lock_stale() { # folder
+  local made
+  made=$(mtime_epoch "$1")
+  [ -n "$made" ] && [ $(( $(date +%s) - made )) -gt 10 ]
+}
+
+board_ids_lock() {
+  local dir="$main_checkout/.se" tries=0
+  local mine="$dir/ids.lock.$$"
+  mkdir -p "$dir" 2>/dev/null || return 1
+  until mkdir "$dir/ids.lock" 2>/dev/null; do
+    # Renaming lets only one waiter win. One that looked too early may have
+    # renamed the winner's new lock instead, so that one is put back.
+    if board_lock_stale "$dir/ids.lock" && mv "$dir/ids.lock" "$mine" 2>/dev/null; then
+      if board_lock_stale "$mine" || [ -e "$dir/ids.lock" ]; then rm -rf "$mine"
+      else mv "$mine" "$dir/ids.lock" 2>/dev/null
+      fi
+    fi
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || return 1
+    sleep 0.1
+  done
+}
+
+board_ids_unlock() { rmdir "$main_checkout/.se/ids.lock" 2>/dev/null; }
+
+# The branch a card's work is on, or nothing: the names a worktree may give it.
+board_branch_of() { # task
+  local n
+  for n in "worktree-$1" "feature/$1" "$1"; do
+    if git -C "$main_checkout" rev-parse -q --verify "refs/heads/$n" >/dev/null 2>&1; then
+      printf '%s' "$n"
+      return 0
+    fi
+  done
+}
+
+# After this every epic, task and loose worktree has a number, and board_pre and
+# the id lists are set. A cloud session gives none out: two machines numbering
+# at once would give one number to two cards.
+board_ids_sync() {
+  local f epic title intent marked names lines i k b task max=0 missing=""
+  local want_kind=() want_name=() listed=" "
+  board_pre=$(board_prefix)
+  board_ids_load
+  for f in "$main_checkout"/.se/epics/*.md; do
+    [ -f "$f" ] || continue
+    epic=$(basename "$f" .md)
+    board_epic_read "$f"
+    want_kind+=(epic) want_name+=("$epic")
+    # An idea's worktree is the idea's own card.
+    [ "${#names[@]}" -gt 0 ] || listed="$listed$epic "
+    for ((i = 0; i < ${#names[@]}; i++)); do
+      want_kind+=(task) want_name+=("${names[$i]}")
+      listed="$listed${names[$i]} "
+    done
+  done
+  for ((k = 1; k < ${#branches[@]}; k++)); do
+    b=${branches[$k]}
+    [ "$b" != "(detached)" ] && [ "$b" != "$base" ] || continue
+    task=${b#worktree-}
+    [ "$task" != "$b" ] || task=${b#feature/}
+    case "$listed" in *" $task "*) continue ;; esac
+    want_kind+=(task) want_name+=("$task")
+  done
+  for ((i = 0; i < ${#want_kind[@]}; i++)); do
+    [ -n "$(board_id_n "${want_kind[$i]}" "${want_name[$i]}")" ] || missing=1
+  done
+  [ -n "$missing" ] && [ "${CLAUDE_CODE_REMOTE:-}" != "true" ] || return 0
+  board_ids_lock || return 0
+  # Another run may have numbered them while this one waited.
+  board_ids_load
+  for ((k = 0; k < ${#id_n[@]}; k++)); do [ "${id_n[$k]}" -le "$max" ] || max=${id_n[$k]}; done
+  [ -z "$(tail -c 1 "$main_checkout/.se/ids" 2>/dev/null)" ] || echo >> "$main_checkout/.se/ids"
+  for ((i = 0; i < ${#want_kind[@]}; i++)); do
+    [ -z "$(board_id_n "${want_kind[$i]}" "${want_name[$i]}")" ] || continue
+    max=$((max + 1))
+    printf '%s\t%s\t%s\n' "$max" "${want_kind[$i]}" "${want_name[$i]}" >> "$main_checkout/.se/ids" || break
+    id_n+=("$max") id_kind+=("${want_kind[$i]}") id_name+=("${want_name[$i]}")
+  done
+  board_ids_unlock
+  board_exclude
+}
+
+# The number in a word shaped like one of this project's ids (SE-007, se-7,
+# SE-007.2 for a wave), or nothing.
+board_id_word() { # word
+  local pre
+  [[ $1 =~ ^([A-Za-z][A-Za-z0-9]*)-0*([0-9]+)(\.[0-9]+)?$ ]] || return 0
+  pre=$(printf '%s' "${BASH_REMATCH[1]}" | LC_ALL=C tr '[:lower:]' '[:upper:]')
+  [ "$pre" != "$board_pre" ] || printf '%s' "$((10#${BASH_REMATCH[2]}))"
+}
+
+board_order_load() {
+  local n k seen
+  order_ns=()
+  [ -f "$main_checkout/.se/order" ] || return 0
+  while IFS= read -r n || [ -n "$n" ]; do
+    n=${n%$'\r'}
+    [[ $n =~ ^[0-9]+$ ]] || continue
+    n=$((10#$n)) seen=""
+    for ((k = 0; k < ${#order_ns[@]}; k++)); do [ "${order_ns[$k]}" != "$n" ] || seen=1; done
+    [ -n "$seen" ] || order_ns+=("$n")
+  done < "$main_checkout/.se/order"
+}
+
+board_rank_of() { # number -> its place from the top, or nothing
+  local k
+  [ -n "$1" ] || return 0
+  for ((k = 0; k < ${#order_ns[@]}; k++)); do
+    if [ "${order_ns[$k]}" = "$1" ]; then printf '%s' "$((k + 1))"; return 0; fi
+  done
+}
+
+# Writes order_ns as the new order. The caller holds the lock.
+board_order_write() {
+  local k out="" file="$main_checkout/.se/order"
+  # mv into a folder would succeed and leave no order.
+  [ ! -d "$file" ] || return 1
+  for ((k = 0; k < ${#order_ns[@]}; k++)); do out="$out${order_ns[$k]}"$'\n'; done
+  printf '%s' "$out" > "$file.$$" && mv -f "$file.$$" "$file" && return 0
+  rm -f "$file.$$"
+  return 1
+}
+
+# Every pull request of the project, asked for once in a run: board_prs holds
+# them and board_gh_ok says the answer came.
+board_prs_fetch() {
+  [ -z "${board_prs_asked:-}" ] || return 0
+  board_prs_asked=1 board_prs="" board_gh_ok=""
+  # se-debt: the newest 200 pull requests of any state, a project where an open one is older than that
+  if command -v gh >/dev/null 2>&1; then
+    board_prs=$(cd "$main_checkout" && gh pr list --state all --limit 200 --json number,headRefName,state,headRefOid \
+      --jq '.[] | "\(.number)\t\(.headRefName)\t\(.state)\t\(.headRefOid)"' </dev/null 2>/dev/null) && board_gh_ok=1
+  fi
+}
+
+# One card's records, added to board_records' list: the card, its next step,
+# its waves and its last session. The two numbers in front sort them: the
+# card's place in the order, then the place it was found.
+board_block() { # epic task kind name by [branch]
+  local n id pos="" k at="" newest="" w d a title
+  n=$(board_id_n "$3" "$4")
+  id=$(board_id_show "$n")
+  pos=$(board_rank_of "$n")
+  # A task with no place of its own stands where its epic stood.
+  [ -n "$pos" ] || [ "$3" != task ] || [ -z "$1" ] || pos=$(board_rank_of "$(board_id_n epic "$1")")
+  board_put "${pos:-999999}" "$(board_emit CARD "$card_col" "$1" "$2" "$card_note" "$id" "$5")"
+  board_put "${pos:-999999}" "$(board_emit NEXT "$id" "$card_next_key" "$card_next")"
+  while IFS=$'\t' read -r w d a title; do
+    [ -n "$w" ] || continue
+    board_put "${pos:-999999}" "$(board_emit WAVE "$id" "$w" "$d" "$a" ${title:+"$title"})"
+  done <<< "$card_waves"
+  [ -n "${6:-}" ] || return 0
+  for ((k = 0; k < ${#branches[@]}; k++)); do [ "${branches[$k]}" != "$6" ] || at=$k; done
+  [ -n "$at" ] || return 0
+  for ((k = 0; k < ${#sess_id[@]}; k++)); do
+    [ "${sess_home[$k]}" = "$at" ] || continue
+    if [ -z "$newest" ] || [ "${sess_when[$k]}" -gt "${sess_when[$newest]}" ]; then newest=$k; fi
+  done
+  [ -z "$newest" ] || board_put "${pos:-999999}" "$(board_emit SESSION "$id" "${sess_id[$newest]}" "${paths[$at]}")"
+}
+
+board_put() { # place record
+  seq=$((seq + 1))
+  cards="$cards$1"$'\t'"$seq"$'\t'"$2"$'\n'
+}
+
+# Every card of this project, worked out once: the text view prints from these
+# records, so it and --records cannot disagree.
+board_records() {
+  local f epic title intent marked names lines i k n b task name by
+  local epic_count=0 task_count=0 listed=" " claimed="" older=0 cards="" seq=0
+  local prs gh_ok archived card_col card_note card_next_key card_next card_waves
+
+  archived=$(board_archived)
+  board_prs_fetch
+  prs=$board_prs gh_ok=$board_gh_ok
+  board_ids_sync
+  board_order_load
+  gather_sessions
+
+  for f in "$main_checkout"/.se/epics/*.md; do
+    [ -f "$f" ] || continue
+    epic=$(basename "$f" .md)
+    epic_count=$((epic_count + 1))
+    board_epic_read "$f"
+
+    # An idea with no task list is one card, and a worktree named after it is
+    # that card: the work decides its column from then on.
+    if [ "${#names[@]}" -eq 0 ]; then
+      listed="$listed$epic "
+      for n in "worktree-$epic" "feature/$epic" "$epic"; do
+        claimed="$claimed${n//\//-}"$'\n'"${n//[^A-Za-z0-9._-]/-}"$'\n'
+      done
+      b=$(board_branch_of "$epic")
+      board_card "$epic" "$b" "${intent:-$title}"
+      by=work
+      # Nothing but the file: Idea or Prioritised is the owner's own call.
+      if [ -z "$b" ] && [ "$card_col" = prioritised ]; then
+        by=hand
+        if [ -z "$marked" ]; then
+          card_col=idea card_next_key=wait card_next="nothing until it is prioritised"
+        fi
+      fi
+      board_block "$epic" "" epic "$epic" "$by" "$b"
+      continue
+    fi
+    for ((i = 0; i < ${#names[@]}; i++)); do
+      task=${names[$i]}
+      task_count=$((task_count + 1))
+      listed="$listed$task "
+      for n in "worktree-$task" "feature/$task" "$task"; do
+        claimed="$claimed${n//\//-}"$'\n'"${n//[^A-Za-z0-9._-]/-}"$'\n'
+      done
+      b=$(board_branch_of "$task")
+      board_card "$task" "$b" "${lines[$i]}"
+      board_block "$epic" "$task" task "$task" work "$b"
+    done
+  done
+
+  # Worktrees no epic lists are still work in flight.
+  for ((k = 1; k < ${#branches[@]}; k++)); do
+    b=${branches[$k]}
+    [ "$b" != "(detached)" ] && [ "$b" != "$base" ] || continue
+    task=${b#worktree-}
+    [ "$task" != "$b" ] || task=${b#feature/}
+    case "$listed" in *" $task "*) continue ;; esac
+    board_card "$task" "$b" ""
+    board_block "" "$task" task "$task" work "$b"
+  done
+
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    case $'\n'"$claimed" in *$'\n'"$name"$'\n'*) ;; *) older=$((older + 1)) ;; esac
+  done <<< "$archived"
+
+  board_emit META "$(basename "$main_checkout")" "$main_checkout" "$epic_count" "$task_count"
+  printf '%s' "$cards" | sort -t $'\t' -k1,1n -k2,2n | cut -f3-
+  [ "$older" -eq 0 ] || board_emit OLDER "$older"
+}
+
+# --- the two things written by hand: a new idea, and its priority -------------
+
+cmd_board_add() { # [--details text] [--] text...
+  local text name file n="" details="" archived
+  if [ "${1:-}" = "--details" ] && [ $# -ge 2 ]; then
+    # The paragraph under the title, without blank lines at either end.
+    details=$(printf '%s' "$2" | tr -d '\r' |
+      awk 'NF { seen = 1 } seen { held = held $0 "\n" } NF { printf "%s", held; held = "" }')
+    shift 2
+  elif [ "${1:-}" = "--details" ]; then
+    shift
+  fi
+  # After -- every word is the idea, whatever it looks like.
+  [ "${1:-}" != "--" ] || shift
+  text=$(printf '%s' "$*" | tr '\t\n\r' '   ' | sed -e 's/  */ /g' -e 's/^ //' -e 's/ $//')
+  # The file name is the first six words, so it is short enough to type back.
+  name=$(printf '%s' "$text" | LC_ALL=C tr '[:upper:]' '[:lower:]' |
+    LC_ALL=C sed -e 's/[^a-z0-9]\{1,\}/-/g' -e 's/^-//' -e 's/-$//' | cut -d- -f1-6)
+  # Words in another script give no such name: the idea gets a dated one.
+  if [ -z "$name" ] && [ -n "$(printf '%s' "$text" | LC_ALL=C tr -d '\000-\177')" ]; then
+    name="idea-$(date +%F)"
+    while [ -e "$main_checkout/.se/epics/$name${n:+-$n}.md" ]; do n=$((${n:-1} + 1)); done
+    name="$name${n:+-$n}"
+  fi
+  if [ -z "$name" ]; then
+    echo "se board add: say what the idea is (se board add <text>)" >&2
+    return 2
+  fi
+  file="$main_checkout/.se/epics/$name.md"
+  if [ -e "$file" ]; then
+    echo "se board add: an epic named '$name' already exists" >&2
+    return 1
+  fi
+  # The new card would take over that work's column.
+  archived=$(board_archived)
+  board_prs_fetch
+  local prs=$board_prs heads=("worktree-$name" "feature/$name" "$name")
+  if [ -n "$(board_branch_of "$name")" ] || board_finished "$name" ||
+     [ -n "$(board_pr OPEN "" "${heads[@]}")$(board_pr MERGED "" "${heads[@]}")" ]; then
+    echo "se board add: '$name' is already the name of other work here; word the idea differently" >&2
+    return 1
+  fi
+  # noclobber: two sessions adding the same idea at once must not share a file.
+  if ! mkdir -p "${file%/*}" ||
+     ! (set -C; printf '# %s\n%s' "$text" "${details:+$'\n'$details$'\n'}" > "$file") 2>/dev/null; then
+    echo "se board add: could not write .se/epics/$name.md" >&2
+    return 1
+  fi
+  board_exclude
+  # Numbered now, so ids run in the order ideas were written down.
+  board_ids_sync
+  echo "added idea: $name (.se/epics/$name.md)"
+}
+
+cmd_board_mark() { # prioritise|deprioritise name-or-id
+  local verb=$1 file tmp title intent marked names lines name n k failed="" kept=()
+  shift
+  if [ $# -ne 1 ]; then
+    echo "se board $verb: name the epic (se board $verb <name>)" >&2
+    return 2
+  fi
+  # A name is one file in the epics folder, never a path out of it.
+  if ! [[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; then
+    echo "se board $verb: '$1' is not an epic name (letters, digits, dots, dashes and underscores)" >&2
+    return 2
+  fi
+  name=$1
+  board_ids_sync
+  # A card's id names its epic too.
+  if [ ! -f "$main_checkout/.se/epics/$name.md" ]; then
+    n=$(board_id_word "$name")
+    for ((k = 0; k < ${#id_n[@]}; k++)); do
+      [ -n "$n" ] && [ "${id_n[$k]}" = "$n" ] && [ "${id_kind[$k]}" = epic ] || continue
+      name=${id_name[$k]}
+    done
+  fi
+  file="$main_checkout/.se/epics/$name.md"
+  if [ ! -f "$file" ]; then
+    echo "se board $verb: no epic named '$1' (se board lists them)" >&2
+    return 1
+  fi
+  board_epic_read "$file"
+  if [ "${#names[@]}" -gt 0 ]; then
+    echo "se board $verb: '$1' has tasks already; their plans decide the column" >&2
+    return 1
+  fi
+  if [ -n "$(board_branch_of "$name")" ]; then
+    echo "se board $verb: work on '$name' has started; its plan decides the column" >&2
+    return 1
+  fi
+  set -- "$name"
+  tmp="$file.$$"
+  if [ "$verb" = "prioritise" ]; then
+    if [ -n "$marked" ]; then echo "$1 is already prioritised"; return 0; fi
+    awk -v mark="Prioritised: $(date +%F)" '
+      { print }
+      !placed && /^# / { print ""; print mark; placed = 1 }
+      END { if (!placed) print mark }' "$file" > "$tmp"
+  else
+    if [ -z "$marked" ]; then echo "$1 is already an idea"; return 0; fi
+    # The blank line that came with the mark goes with it.
+    awk '
+      function flush() { if (held) { print ""; held = 0 } }
+      tolower($0) ~ /^prioriti[sz]ed:[ \t]*[^ \t]/ { held = 0; next }
+      $0 == "" { flush(); held = 1; next }
+      { flush(); print }
+      END { flush() }' "$file" > "$tmp"
+  fi
+  if [ $? -ne 0 ] || ! mv -f "$tmp" "$file"; then
+    rm -f "$tmp"
+    echo "se board $verb: could not write .se/epics/$1.md" >&2
+    return 1
+  fi
+  # A newly prioritised card goes to the bottom; one sent back leaves the order.
+  n=$(board_id_n epic "$name")
+  if [ -n "$n" ] && board_ids_lock; then
+    board_order_load
+    if [ "$verb" = "prioritise" ]; then
+      [ -n "$(board_rank_of "$n")" ] || order_ns+=("$n")
+      board_order_write || failed=1
+    elif [ -n "$(board_rank_of "$n")" ]; then
+      for ((k = 0; k < ${#order_ns[@]}; k++)); do [ "${order_ns[$k]}" = "$n" ] || kept+=("${order_ns[$k]}"); done
+      order_ns=(${kept[@]+"${kept[@]}"})
+      board_order_write || failed=1
+    fi
+    board_ids_unlock
+  fi
+  if [ -n "$failed" ]; then
+    echo "se board $verb: could not write .se/order" >&2
+    return 1
+  fi
+  if [ "$verb" = "prioritise" ]; then echo "prioritised: $1"; else echo "back to idea: $1"; fi
+}
+
+cmd_board_prefix() { # [letters]
+  local p
+  if [ $# -eq 0 ]; then board_prefix; echo; return 0; fi
+  p=$(printf '%s' "$1" | LC_ALL=C tr '[:lower:]' '[:upper:]')
+  if [ $# -ne 1 ] || ! [[ $p =~ ^[A-Z][A-Z0-9]{0,5}$ ]]; then
+    echo "se board prefix: '$1' is not a prefix (a letter, then up to five letters or digits)" >&2
+    return 2
+  fi
+  if ! mkdir -p "$main_checkout/.se" || ! printf '%s\n' "$p" > "$main_checkout/.se/prefix"; then
+    echo "se board prefix: could not write .se/prefix" >&2
+    return 1
+  fi
+  board_exclude
+  echo "ids here now start $p-"
+}
+
+board_col_words() { # column -> its heading in words
+  case "$1" in
+    idea) printf 'Idea' ;;
+    prioritised) printf 'Prioritised' ;;
+    ready) printf 'Engineering ready' ;;
+    progress) printf 'In progress' ;;
+    review) printf 'In review' ;;
+    done) printf 'Done' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# Finds the card a word names, by id or by name, among this run's records. Sets
+# found_id, found_kind, found_name and found_line (its CARD record; empty for an
+# epic with tasks, which is no card itself). Says why and returns 1 for none.
+board_find() { # verb word records
+  local verb=$1 word=$2 records=$3 n k id line
+  found_id="" found_line="" found_kind="" found_name=""
+  n=$(board_id_word "$word")
+  for ((k = 0; k < ${#id_n[@]}; k++)); do
+    if [ -n "$n" ]; then
+      [ "${id_n[$k]}" = "$n" ] || continue
+    else
+      [ "${id_name[$k]}" = "$word" ] || continue
+    fi
+    id=$(board_id_show "${id_n[$k]}")
+    line=$(printf '%s\n' "$records" | awk -F'\t' -v id="$id" '$1 == "CARD" && $6 == id { print; exit }')
+    # An id outlives its card, so only one on the board counts.
+    if [ -z "$line" ]; then
+      [ "${id_kind[$k]}" = epic ] && printf '%s\n' "$records" |
+        awk -F'\t' -v e="${id_name[$k]}" '$1 == "CARD" && $3 == e && $4 != "" { found = 1 } END { exit !found }' ||
+        continue
+    fi
+    found_kind=${id_kind[$k]} found_name=${id_name[$k]} found_id=$id found_line=$line
+    # An epic and a task may share a name: the epic is meant.
+    [ "$found_kind" != epic ] || break
+  done
+  [ -z "$found_id" ] || return 0
+  if [ -n "$n" ]; then
+    echo "se board $verb: no card $(board_id_show "$n") here (se board lists them)" >&2
+  elif [[ $word =~ ^[A-Za-z][A-Za-z0-9]*-[0-9]+(\.[0-9]+)?$ ]]; then
+    echo "se board $verb: no card $(printf '%s' "$word" | LC_ALL=C tr '[:lower:]' '[:upper:]') here: ids in this project start $board_pre-" >&2
+  else
+    echo "se board $verb: no card $word here (se board lists them)" >&2
+  fi
+  return 1
+}
+
+cmd_board_rank() { # card place
+  local records col place=${2:-} n k count=0 slot=0 target p_old=() p_new=()
+  if [ $# -ne 2 ] || ! [[ $place =~ ^[0-9]+$ ]] || [ "$((10#$place))" -lt 1 ]; then
+    echo "se board rank: give a card and a place (se board rank <id> <place>)" >&2
+    return 2
+  fi
+  place=$((10#$place))
+  records=$(board_records)
+  board_pre=$(board_prefix)
+  board_ids_load
+  board_find rank "$1" "$records" || return 1
+  if [ -z "$found_line" ]; then
+    echo "se board rank: $found_id has tasks; rank those (se board card $found_id lists them)" >&2
+    return 1
+  fi
+  col=$(printf '%s' "$found_line" | cut -f2)
+  if [ "$col" != "prioritised" ]; then
+    echo "se board rank: $found_id is under $(board_col_words "$col"); only Prioritised is ordered" >&2
+    return 1
+  fi
+  target=$(board_id_n "$found_kind" "$found_name")
+  # The numbers of the Prioritised cards as they stand, top first.
+  while IFS= read -r n; do
+    [ -z "$n" ] || p_old+=("$n")
+  done < <(printf '%s\n' "$records" |
+    awk -F'\t' '$1 == "CARD" && $2 == "prioritised" && $6 != "" { sub(/^.*-0*/, "", $6); print $6 }')
+  for ((k = 0; k < ${#p_old[@]}; k++)); do
+    [ "${p_old[$k]}" != "$target" ] || continue
+    count=$((count + 1))
+    [ "$count" != "$place" ] || p_new+=("$target")
+    p_new+=("${p_old[$k]}")
+  done
+  if [ "$place" -gt "$count" ]; then
+    p_new+=("$target")
+    place=$((count + 1))
+  fi
+  if ! board_ids_lock; then
+    echo "se board rank: could not write .se/order" >&2
+    return 1
+  fi
+  board_order_load
+  # Every Prioritised card gets a place of its own, then those places are
+  # handed out again in the new order. Cards in other columns keep theirs.
+  for ((k = 0; k < ${#p_old[@]}; k++)); do
+    [ -n "$(board_rank_of "${p_old[$k]}")" ] || order_ns+=("${p_old[$k]}")
+  done
+  for ((k = 0; k < ${#order_ns[@]}; k++)); do
+    for ((n = 0; n < ${#p_old[@]}; n++)); do
+      [ "${order_ns[$k]}" = "${p_old[$n]}" ] || continue
+      order_ns[$k]=${p_new[$slot]}
+      slot=$((slot + 1))
+      break
+    done
+  done
+  if ! board_order_write; then
+    board_ids_unlock
+    echo "se board rank: could not write .se/order" >&2
+    return 1
+  fi
+  board_ids_unlock
+  echo "$found_id is now $place of ${#p_old[@]} in Prioritised"
+}
+
+# The web address of the project on GitHub, or nothing.
+board_web() {
+  local url
+  url=$(git -C "$main_checkout" remote get-url origin 2>/dev/null) || return 0
+  case "$url" in
+    git@github.com:*) url="https://github.com/${url#git@github.com:}" ;;
+    ssh://git@github.com/*) url="https://github.com/${url#ssh://git@github.com/}" ;;
+    https://github.com/*) ;;
+    *) return 0 ;;
+  esac
+  url=${url%.git}
+  printf '%s' "${url%/}"
+}
+
+# A file of the card's work as it stands now: in its checkout, else at its
+# branch tip, else on the base branch.
+board_file_text() { # path branch checkout
+  if [ -n "$3" ] && [ -f "$3/$1" ]; then cat "$3/$1"; return 0; fi
+  if [ -n "$2" ] && git -C "$main_checkout" cat-file -p "refs/heads/$2:$1" 2>/dev/null; then return 0; fi
+  git -C "$main_checkout" cat-file -p "$baseref:$1" 2>/dev/null
+}
+
+# Everything about the card board_find found, one record per line: the card,
+# its next step and session, the idea, the plan's waves, steps, files and test
+# plan, the decisions, architecture docs and tests the work changed, and the
+# pull request. Reads prs from cmd_board_card.
+board_card_records() { # records
+  local records=$1 col="" epic task name="" b="" p="" plan="" file n f i num="" state="" web
+  local changed="" path text title fork count line intent marked names lines w d a
+  if [ -n "$found_line" ]; then
+    col=$(printf '%s' "$found_line" | cut -f2)
+    epic=$(printf '%s' "$found_line" | cut -f3)
+    task=$(printf '%s' "$found_line" | cut -f4)
+    name=${task:-$epic}
+    printf '%s\n' "$found_line"
+    printf '%s\n' "$records" | awk -F'\t' -v id="$found_id" '($1 == "NEXT" || $1 == "SESSION") && $2 == id'
+  else
+    epic=$found_name task=""
+    count=$(printf '%s\n' "$records" | awk -F'\t' -v e="$epic" '$1 == "CARD" && $3 == e { n++ } END { print n + 0 }')
+    line="$count tasks"
+    [ "$count" != 1 ] || line="1 task"
+    board_emit CARD epic "$epic" "" "$line" "$found_id" work
+    # The epic's next step is its first unfinished task's.
+    printf '%s\n' "$records" | awk -F'\t' -v e="$epic" -v id="$found_id" '
+      $1 == "CARD" { mine = ($3 == e && $2 != "done" && first == "") ; if (mine) first = $6; next }
+      $1 == "NEXT" && mine && !said { print "NEXT\t" id "\t" $3 "\t" first ": " $4; said = 1 }
+      END { if (!said) print "NEXT\t" id "\tnone\tfinished" }'
+    printf '%s\n' "$records" | awk -F'\t' -v e="$epic" '$1 == "CARD" && $3 == e { print "TASK\t" $6 "\t" $4 "\t" $2 "\t" $5 }'
+  fi
+
+  file="$main_checkout/.se/epics/$epic.md"
+  if [ -n "$epic" ] && [ -f "$file" ]; then
+    board_epic_read "$file"
+    line=$title
+    for ((i = 0; i < ${#names[@]}; i++)); do
+      [ -z "$task" ] || [ "${names[$i]}" != "$task" ] || line=${lines[$i]:-$task}
+    done
+    board_emit TITLE "$line"
+    awk '
+      { sub(/\r$/, "") }
+      /^## Tasks/ { skip = 1; next }
+      /^## / { skip = 0 }
+      skip { next }
+      !titled && /^# / { titled = 1; next }
+      tolower($0) ~ /^prioriti[sz]ed:[ \t]*[^ \t]/ { next }
+      # One empty record marks where a paragraph ends; the page needs to know.
+      !/[^[:space:]]/ { if (n) gap = 1; next }
+      n < 60 { if (gap) print "IDEA\t"; gap = 0; n++; gsub(/\t/, " "); print "IDEA\t" $0 }' "$file"
+  else
+    board_emit TITLE "$name"
+  fi
+  [ -n "$name" ] || return 0
+
+  b=$(board_branch_of "$name")
+  [ -z "$b" ] || p=$(board_checkout "$b")
+  # The plan being worked from, else the one filed when the work was finished.
+  [ -z "$b" ] || plan=$(board_plan "$b" "$p")
+  for n in "worktree-$name" "feature/$name" "$name"; do
+    for f in "${n//\//-}" "${n//[^A-Za-z0-9._-]/-}"; do
+      [ -n "$plan" ] || plan=$(git -C "$main_checkout" cat-file -p "$baseref:docs/plan/archive/$f.md" 2>/dev/null)
+    done
+  done
+  if [ -n "$plan" ]; then
+    while IFS=$'\t' read -r w d a title; do
+      [ -z "$w" ] || board_emit WAVE "$found_id" "$w" "$d" "$a" ${title:+"$title"}
+    done <<< "$(printf '%s\n' "$plan" | board_plan_waves)"
+    # A step in no wave has an empty wave field: 0 is a wave of its own.
+    printf '%s\n' "$plan" | awk "$board_wave_awk"'
+      { w = wave_of($0) }
+      /^## / {
+        wave = ""; sec = ""; gap = 0
+        if ($0 ~ /^## Test plan[[:space:]]*$/) sec = "test"
+        if ($0 ~ /^## Files( touched)?[[:space:]]*$/) sec = "files"
+        if (tolower($0) ~ /^## in plain words[[:space:]]*$/) sec = "plain"
+        if (w == "") next
+      }
+      w != "" { wave = w; next }
+      /^[[:space:]]*- \[[ x]\]/ {
+        text = $0
+        mark = ($0 ~ /^[[:space:]]*- \[x\]/) ? "x" : "-"
+        sub(/^[[:space:]]*- \[[ x]\][[:space:]]*/, "", text)
+        gsub(/\t/, " ", text)
+        print "STEP\t" wave "\t" mark "\t" text
+        next
+      }
+      sec != "" && !/[^[:space:]]/ { gap = 1; next }
+      # np, nf and nt count the lines with words, which the cap is on; lp, lf and lt the records.
+      sec == "plain" && np < 12 { gsub(/\t/, " "); if (gap && np) plain[++lp] = ""; plain[++lp] = $0; np++; gap = 0 }
+      sec == "files" && nf < 40 { gsub(/\t/, " "); if (gap && nf) files[++lf] = ""; files[++lf] = $0; nf++; gap = 0 }
+      sec == "test" && nt < 120 { gsub(/\t/, " "); if (gap && nt) tests[++lt] = ""; tests[++lt] = $0; nt++; gap = 0 }
+      END {
+        for (i = 1; i <= lp; i++) print "PLAIN\t" plain[i]
+        for (i = 1; i <= lf; i++) print "FILES\t" files[i]
+        for (i = 1; i <= lt; i++) print "TEST\t" tests[i]
+      }'
+  fi
+
+  # The pull request: an open one first, else the one that merged.
+  if [ -n "$b" ]; then set -- "$b"; else set -- "worktree-$name" "feature/$name" "$name"; fi
+  num=$(board_pr OPEN "" "$@") state=OPEN
+  [ -n "$num" ] || num=$(board_pr MERGED "" "$@") state=MERGED
+  web=$(board_web)
+  [ -z "$num" ] || board_emit PR "$num" "$state" "${web:+$web/pull/$num}"
+  if [ -n "$web" ]; then
+    if [ -n "$b" ] && git -C "$main_checkout" rev-parse -q --verify "refs/remotes/origin/$b" >/dev/null 2>&1; then
+      board_emit LINK "$web/blob/$b/"
+    elif [ -n "$num" ] && [ "$state" = MERGED ]; then
+      board_emit LINK "$web/blob/$base/"
+    fi
+  fi
+
+  # What the work changed: the branch and its checkout while they exist, the
+  # merged pull request's own list after that.
+  if [ -n "$b" ]; then
+    fork=$(git -C "$main_checkout" merge-base "$baseref" "refs/heads/$b" 2>/dev/null)
+    changed=$({
+      [ -z "$fork" ] || git -C "$main_checkout" diff --name-only --no-renames "$fork" "refs/heads/$b"
+      [ -z "$p" ] || git -C "$p" status --porcelain --no-renames --untracked-files=all | sed 's/^...//'
+    } 2>/dev/null | sort -u)
+  fi
+  if [ -z "$changed" ] && [ -n "$num" ]; then
+    changed=$(cd "$main_checkout" && gh pr view "$num" --json files --jq '.files[].path' </dev/null 2>/dev/null)
+  fi
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    case "$path" in
+      docs/decisions/[Rr][Ee][Aa][Dd][Mm][Ee].md) ;;
+      docs/decisions/*.md)
+        text=$(board_file_text "$path" "$b" "$p") || continue
+        title=$(printf '%s\n' "$text" | sed -n 's/^##* *//p' | head -1 | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2} *(—|–|-) *//')
+        board_emit DECISION "$path" "${title:-$path}"
+        printf '%s\n' "$text" | awk -v p="$path" '
+          !titled && /^#/ { titled = 1; next }
+          !/[^[:space:]]/ { if (n) gap = 1; next }
+          n < 40 { if (gap) print "DTEXT\t" p "\t"; gap = 0; n++; gsub(/\t/, " "); print "DTEXT\t" p "\t" $0 }'
+        ;;
+      docs/architecture/*) board_emit DOC "$path" ;;
+      *) ! is_test_file "$path" || board_emit TESTFILE "$path" ;;
+    esac
+  done <<< "$changed"
+}
+
+# The text view of one card, printed from its records so the two cannot disagree.
+board_card_view() { # card records
+  printf '%s\n' "$1" | awk -F'\t' '
+    function words(c) {
+      if (c == "idea") return "Idea"
+      if (c == "prioritised") return "Prioritised"
+      if (c == "ready") return "Engineering ready"
+      if (c == "progress") return "In progress"
+      if (c == "review") return "In review"
+      if (c == "done") return "Done"
+      return note
+    }
+    function state(d, a) { return d == a ? "done" : (d != 0 ? "in progress" : "waiting") }
+    function heading(h) { print ""; print h }
+    $1 == "CARD" { col = $2; epic = $3; task = $4; note = $5; id = $6 }
+    $1 == "TITLE" { title = $2 }
+    $1 == "NEXT" { key = $3; step = $4 }
+    $1 == "SESSION" { sid = $3; spath = $4 }
+    $1 == "PLAIN" && $2 != "" { plain[++nl] = $2 }
+    $1 == "IDEA" && $2 != "" { idea[++ni] = $2 }
+    $1 == "TASK" { tasks[++nk] = $2 "  " $3 "  " $4 ($5 != "" ? "  " $5 : "") }
+    $1 == "WAVE" { wn[++nw] = $3; wd[$3] = $4; wa[$3] = $5; wt[$3] = $6 }
+    $1 == "STEP" { ns++; sw[ns] = $2; sm[ns] = $3; st[ns] = $4; if ($2 == "") loose++ }
+    $1 == "FILES" && $2 != "" { files[++nf] = $2 }
+    $1 == "TEST" && $2 != "" { tests[++nt] = $2 }
+    $1 == "DECISION" { dp[++nd] = $2; dt[$2] = $3 }
+    $1 == "DTEXT" && $3 != "" { dx[$2] = dx[$2] "    " $3 "\n" }
+    $1 == "DOC" { docs[++no] = $2 }
+    $1 == "TESTFILE" { tf[++nx] = $2 }
+    $1 == "PR" { pr = $2 ", " tolower($3) ($4 != "" ? "  " $4 : "") }
+    END {
+      name = (epic != "" && task != "") ? epic " / " task : (epic != "" ? epic : task)
+      print (id != "" ? id " · " : "") name " · " words(col)
+      if (title != "") print title
+      if (col != "epic" && note != "" && note != title) print note
+      print "next: " step
+      if (key != "none" && key != "wait" && id != "") print "  in a session: work on " id
+      if (sid != "") {
+        # The line is pasted into a shell, so a path that is not one plain word is quoted.
+        # Joined, not gsub: awks disagree on backslashes in a replacement.
+        if (spath !~ /^[A-Za-z0-9_.\/-]+$/) {
+          np = split(spath, part, "\047"); spath = "\047" part[1]
+          for (i = 2; i <= np; i++) spath = spath "\047\\\047\047" part[i]
+          spath = spath "\047"
+        }
+        print "resume: cd " spath " && claude --resume " sid
+      }
+      if (nl) { heading("IN PLAIN WORDS"); for (i = 1; i <= nl; i++) print "  " plain[i] }
+      if (ni) { heading("IDEA"); for (i = 1; i <= ni; i++) print "  " idea[i] }
+      if (nk) { heading("TASKS"); for (i = 1; i <= nk; i++) print "  " tasks[i] }
+      if (nw) {
+        heading("WAVES")
+        for (i = 1; i <= nw; i++) {
+          w = wn[i]
+          print "  " id "." w "  wave " w "  " state(wd[w], wa[w]) "  " wd[w] " of " wa[w] (wt[w] != "" ? "  " wt[w] : "")
+          for (s = 1; s <= ns; s++) if (sw[s] == w) print "    [" (sm[s] == "x" ? "x" : " ") "] " st[s]
+        }
+      }
+      if (loose) {
+        heading("STEPS")
+        for (s = 1; s <= ns; s++) if (sw[s] == "") print "  [" (sm[s] == "x" ? "x" : " ") "] " st[s]
+      }
+      if (nf) { heading("FILES IN THE PLAN"); for (i = 1; i <= nf; i++) print "  " files[i] }
+      if (nt) { heading("TEST PLAN"); for (i = 1; i <= nt; i++) print "  " tests[i] }
+      if (nd) {
+        heading("DECISIONS")
+        for (i = 1; i <= nd; i++) { print "  " dt[dp[i]] "  (" dp[i] ")"; printf "%s", dx[dp[i]] }
+      }
+      if (no) { heading("ARCHITECTURE DOCS"); for (i = 1; i <= no; i++) print "  " docs[i] }
+      if (nx) { heading("TESTS"); for (i = 1; i <= nx; i++) print "  " tf[i] }
+      if (col != "epic") { heading("PULL REQUEST"); print "  " (pr != "" ? pr : "none yet") }
+    }'
+}
+
+cmd_board_card() { # [--records] card
+  local mode=view records detail prs
+  if [ "${1:-}" = "--records" ]; then mode=records; shift; fi
+  if [ $# -ne 1 ] || [ -z "$1" ]; then
+    echo "se board card: name a card (se board card <id>)" >&2
+    return 2
+  fi
+  board_prs_fetch
+  prs=$board_prs
+  records=$(board_records)
+  board_pre=$(board_prefix)
+  board_ids_load
+  board_find card "$1" "$records" || return 1
+  detail=$(board_card_records "$records")
+  if [ "$mode" = "records" ]; then printf '%s\n' "$detail"; else board_card_view "$detail"; fi
+}
+
+# The cards with a step waiting: work already started first, then Prioritised
+# in its order.
+cmd_board_next() {
+  if [ $# -gt 0 ]; then
+    echo "se board next: takes no argument" >&2
+    return 2
+  fi
+  board_records | awk -F'\t' '
+    $1 == "CARD" { n++; col[n] = $2; id[n] = $6; label[n] = ($3 != "" && $4 != "") ? $3 " / " $4 : ($3 != "" ? $3 : $4) }
+    $1 == "NEXT" { key[n] = $3; step[n] = $4 }
+    END {
+      split("review progress ready prioritised", order, " ")
+      words["review"] = "in review"; words["progress"] = "in progress"
+      words["ready"] = "engineering ready"; words["prioritised"] = "prioritised"
+      for (c = 1; c <= 4; c++) for (i = 1; i <= n; i++) {
+        if (col[i] != order[c] || key[i] == "wait" || key[i] == "none") continue
+        printf "%s  %-17s  %s  (%s)\n", id[i], words[col[i]], step[i], label[i]
+        shown++
+      }
+      if (!shown) print "nothing is waiting: prioritise an idea (se board prioritise <id>)"
+    }'
+}
+
+# --- sync: .se/ on a side branch ----------------------------------------------
+# The se-board branch holds the content of .se/ at its root, and .se is a linked
+# worktree of it, so other machines and cloud sessions get the same epic files
+# without a tracked file changing on any project branch.
+
+# True when $1 is this repository's checkout of se-board.
+board_is_checkout() { # dir
+  local line cur=""
+  [ -e "$1/.git" ] || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      "worktree "*) cur=${line#worktree } ;;
+      "branch refs/heads/se-board") [ "$cur" != "$1" ] || return 0 ;;
+    esac
+  done < <(git -C "$main_checkout" worktree list --porcelain)
+  return 1
+}
+
+# Move what a plain .se held into the fresh checkout. Nothing is overwritten.
+board_bring_in() { # set-aside checkout
+  local f rel dest
+  while IFS= read -r -d '' f; do
+    rel=${f#"$1"/}
+    dest="$2/$rel"
+    if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+      mkdir -p "${dest%/*}" && mv "$f" "$dest" && continue
+    elif [ -L "$f" ] || [ -L "$dest" ]; then
+      if [ -L "$f" ] && [ -L "$dest" ] && [ "$(readlink "$f")" = "$(readlink "$dest")" ]; then
+        rm -f "$f"
+        continue
+      fi
+    elif cmp -s "$f" "$dest"; then
+      rm -f "$f"
+      continue
+    fi
+    printf 'kept your copy: .se.local/%s (the shared one differs)\n' "$rel"
+  done < <(find "$1" \( -type f -o -type l \) -print0)
+  find "$1" -depth -type d -empty -exec rmdir {} \;
+}
+
+# Make <main>/.se a checkout of se-board. Sets made when it had to start the
+# branch, pulled when it took the branch from origin.
+board_attach() { # dir aside
+  local dir=$1 aside=$2 tree out
+  if ! git -C "$main_checkout" rev-parse -q --verify refs/heads/se-board >/dev/null; then
+    if git -C "$main_checkout" rev-parse -q --verify refs/remotes/origin/se-board >/dev/null; then
+      git -C "$main_checkout" branch -q --no-track se-board refs/remotes/origin/se-board || return 1
+      pulled=1
+    else
+      # Plumbing: an empty first commit without touching any index or checkout.
+      tree=$(git -C "$main_checkout" mktree </dev/null) &&
+        made=$(git -C "$main_checkout" commit-tree "$tree" -m 'board: sync') &&
+        git -C "$main_checkout" update-ref refs/heads/se-board "$made" "" || return 1
+    fi
+  fi
+  if [ -d "$dir" ]; then
+    mv "$dir" "$aside" || return 1
+  elif git -C "$main_checkout" worktree list --porcelain | grep -qxF "worktree $dir"; then
+    # Deleted by hand: git still holds its place.
+    git -C "$main_checkout" worktree remove --force "$dir" || return 1
+  fi
+  if ! out=$(git -C "$main_checkout" -c core.hooksPath=/dev/null worktree add -q "$dir" se-board 2>&1); then
+    [ ! -d "$aside" ] || [ -e "$dir" ] || mv "$aside" "$dir"
+    printf 'se board sync: could not check out se-board at %s:\n%s\n' "$dir" "$out" >&2
+    return 1
+  fi
+  [ ! -d "$aside" ] || board_bring_in "$aside" "$dir"
+}
+
+cmd_board_sync() {
+  local dir="$main_checkout/.se" aside="$main_checkout/.se.local"
+  local fresh="" origin="" reachable="" made="" pulled="" push="" out rc paths f n=0 summary
+  if [ $# -gt 0 ]; then
+    echo "se board: unknown argument '$1' (try: se help)" >&2
+    return 2
+  fi
+
+  # Everything that could lose work is refused before anything changes.
+  if [ -e "$dir/.git" ]; then
+    # Never set aside a .se that is a checkout: its history would go with it.
+    if ! board_is_checkout "$dir"; then
+      echo "se board sync: $dir is a git checkout but not on se-board; if a rebase is open there, finish it first" >&2
+      return 1
+    fi
+    if [ -n "$(git -C "$dir" ls-files -u)" ]; then
+      echo "se board sync: $dir has unresolved conflicts; finish them first" >&2
+      return 1
+    fi
+  else
+    fresh=1
+    if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then
+      echo "se board sync: $dir is not a plain folder; move it aside first" >&2
+      return 1
+    fi
+    if [ -e "$aside" ]; then
+      echo "se board sync: $aside is left from an earlier unfinished run; move its files back or remove it, then run this again" >&2
+      return 1
+    fi
+    if [ -n "$(git -C "$main_checkout" ls-files -- .se)" ]; then
+      echo "se board sync: this project tracks files under .se/, so it cannot become the board's checkout" >&2
+      return 1
+    fi
+  fi
+
+  if git -C "$root" remote | grep -qFx origin; then
+    origin=1
+    # Asked first: a fetch of a branch that does not exist fails like a dead remote.
+    git_unprompted ls-remote --exit-code origin refs/heads/se-board >/dev/null 2>&1
+    rc=$?
+    case "$rc" in
+      0) git_unprompted fetch -q origin "+refs/heads/se-board:refs/remotes/origin/se-board" >/dev/null 2>&1 && reachable=1 ;;
+      2) reachable=1
+         git -C "$root" update-ref -d refs/remotes/origin/se-board >/dev/null 2>&1 ;;
+    esac
+  fi
+
+  if [ -n "$fresh" ]; then board_attach "$dir" "$aside" || return 1; fi
+  board_exclude
+  board_exclude .se.local
+
+  git -C "$dir" add -A || return 1
+  if ! git -C "$dir" diff --cached --quiet; then
+    # No commit hooks: they are written for the project's code, and may add trailers.
+    git -C "$dir" -c core.hooksPath=/dev/null commit -q -m 'board: sync' || return 1
+    made=$(git -C "$dir" rev-parse HEAD)
+  fi
+  [ -z "$made" ] || authorship_warning "$(claude_authored -1 "$made")"
+
+  if [ -n "$reachable" ]; then
+    if git -C "$dir" rev-parse -q --verify refs/remotes/origin/se-board >/dev/null &&
+       ! git -C "$dir" merge-base --is-ancestor refs/remotes/origin/se-board HEAD; then
+      pulled=1
+      if ! out=$(git -C "$dir" -c core.hooksPath=/dev/null -c rebase.autoStash=false \
+          rebase -q refs/remotes/origin/se-board 2>&1); then
+        paths=$(git -C "$dir" -c core.quotePath=false diff --name-only --diff-filter=U |
+          awk '{ printf "%s%s", sep, $0; sep = ", " }')
+        git -C "$dir" rebase --abort >/dev/null 2>&1
+        if [ -n "$paths" ]; then
+          printf 'se board sync: %s changed here and elsewhere. Yours is kept in .se and nothing was pushed. Fix it with: git -C %q rebase origin/se-board\n' "$paths" "$dir" >&2
+        else
+          printf 'se board sync: could not rebase on origin/se-board; nothing was pushed:\n%s\n' "$out" >&2
+        fi
+        return 1
+      fi
+    fi
+    if [ "$(git -C "$dir" rev-parse HEAD)" != "$(git -C "$dir" rev-parse -q --verify refs/remotes/origin/se-board)" ]; then
+      if ! out=$(LC_ALL=C git_unprompted push -q origin refs/heads/se-board:refs/heads/se-board 2>&1); then
+        # The last three are a push that landed while this one was in flight.
+        case "$out" in
+          *"[rejected]"*|*"fetch first"*|*"non-fast-forward"*|*"incorrect old value"*|*"but expected"*|*"reference already exists"*)
+            echo "se board sync: origin moved while syncing — run it again" >&2 ;;
+          *) printf 'se board sync: push to origin failed — saved here only:\n%s\n' "$out" >&2 ;;
+        esac
+        return 1
+      fi
+      push=1
+    fi
+  fi
+
+  for f in "$dir"/epics/*.md; do [ ! -f "$f" ] || n=$((n + 1)); done
+  summary="board synced: $n epic file(s)"
+  if [ -n "$origin" ] && [ -z "$reachable" ]; then
+    echo "se board sync: could not reach origin — saved here only"
+  elif [ -n "$push" ]; then
+    echo "$summary, pushed to origin/se-board"
+  elif [ -n "$pulled" ]; then
+    echo "$summary, up to date with origin/se-board"
+  elif [ -z "$origin" ] && [ -n "$made" ]; then
+    echo "$summary, saved here only (no origin remote)"
+  else
+    echo "board synced: nothing new"
+  fi
+}
+
+cmd_board() {
+  local mode=view
+  case "${1:-}" in
+    sync) shift; cmd_board_sync "$@"; return $? ;;
+    add) shift; cmd_board_add "$@"; return $? ;;
+    prioritise|prioritize) shift; cmd_board_mark prioritise "$@"; return $? ;;
+    deprioritise|deprioritize) shift; cmd_board_mark deprioritise "$@"; return $? ;;
+    prefix) shift; cmd_board_prefix "$@"; return $? ;;
+    rank) shift; cmd_board_rank "$@"; return $? ;;
+    card) shift; cmd_board_card "$@"; return $? ;;
+    next) shift; cmd_board_next "$@"; return $? ;;
+  esac
+  if [ "${1:-}" = "--records" ]; then mode=records; shift; fi
+  if [ $# -gt 0 ]; then
+    echo "se board: unknown argument '$1' (try: se help)" >&2
+    return 2
+  fi
+  if [ "$mode" = "records" ]; then board_records; else board_view "$(board_records)"; fi
+}
+
 case "${1:-status}" in
   status)   cmd_status ;;
   env)      cmd_env ;;
@@ -2514,4 +4438,5 @@ case "${1:-status}" in
   plans)    cmd_plans ;;
   handoff)  cmd_handoff ;;
   pickup)   cmd_pickup ;;
+  board)    shift; cmd_board "$@"; exit $? ;;
 esac
