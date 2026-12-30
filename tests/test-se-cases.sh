@@ -36,6 +36,8 @@ tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
 emptyhome="$tmpdir/home"
 mkdir -p "$emptyhome"
+# Any `se` run in a repository lists it in SE_HOME; keep that inside this file's folder.
+export SE_HOME="$tmpdir/se-home"
 
 put() { # relative path, lines... : write a file in $repo
   local f=$1
@@ -555,6 +557,19 @@ assert_contains "C12.30 se help says every list line under a step is a case" "$f
   "any list line under a step heading that is not written as"
 assert_contains "C12.31 se help names the folders that never hold a test" "$flat_help" \
   "docs/ or a build service's folder (.github, .gitlab, .circleci, .buildkite)"
+
+# --- C14.1: run by itself, this file keeps se's list of projects in its own folder ---
+# Every `se` run inside a repository adds it to the list of projects in SE_HOME, or in
+# ~/.se without it. The fixtures above must never land in the real one.
+assert_eq "C14.1 se is pointed at a home folder inside this file's own temp folder" \
+  "$tmpdir/se-home" "${SE_HOME:-}"
+if [ -s "$tmpdir/se-home/projects" ]; then
+  ok "C14.1 the fixture repositories were listed there"
+else
+  notok "C14.1 the fixture repositories were listed there (no $tmpdir/se-home/projects)"
+fi
+assert_eq "C14.1 every line of that list is a fixture of this file" "0" \
+  "$(grep -cv -e "^$tmpdir/" -e "^$(cd "$tmpdir" && pwd -P)/" "$tmpdir/se-home/projects" 2>/dev/null || true)"
 
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
