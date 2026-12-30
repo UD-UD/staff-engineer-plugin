@@ -417,7 +417,8 @@ you run `se board sync` in a project. That saves the folder to a `se-board`
 branch of the project's repository and pushes it; a cloud session or another
 machine runs the same command and gets the same epics, ids and order. It never
 forces a push. If two machines changed the same line it stops, keeps yours and pushes
-nothing. The branch shows in the repository's branch list.
+nothing. The branch shows in the repository's branch list. The knowledge base
+(`.se/knowledge/`, below) is left out of the sync and stays on this machine.
 
 ### What the project remembers
 
@@ -688,12 +689,25 @@ First draft, evolving fast. Honest edges:
   manual `git worktree remove` + `git branch -d` for those.
 - The knowledge base is git-ignored, so it is missing from cloud sessions
   and other clones, and a full `git clean -x` deletes it. Its only history
-  is what each item's own file keeps.
+  is what each item's own file keeps. `se board sync` leaves it out too, so
+  a second machine builds its own.
 - A knowledge folder that git tracks is never shown to agents: it came with
   the repository, so its items are not your word. Committing anything under
   `.se/`, or adding it as a submodule, therefore turns the hook off for that
-  project. The
-  `facts` commands still read such a folder when you run them yourself.
+  project, `facts about` prints nothing from it and `facts check` compares
+  nothing. The other `facts` commands still read such a folder when you run
+  them yourself.
+- The same holds when the `se-board` branch carries a `knowledge` folder,
+  which only happens when someone pushed one there: `se board sync` says so
+  in one line and nothing from the folder is shown. To use the folder again,
+  read each file the branch brought, delete the ones that are not yours, and
+  take the rest off the branch (`git -C .se rm -r --cached knowledge`, commit,
+  sync). Whatever is left in the folder after that is shown as your word.
+  If that sync stops because the branch moved on meanwhile, move the files
+  you kept out of the folder, sync, and move them back.
+  While the branch carries the folder, a sync stops, pushing nothing, when
+  you changed one of the files it brought and the branch has moved on, or
+  when it brings a file under the name of one of your own.
 - One folder is shared by every worktree, so an item confirmed during
   unfinished work is seen by every branch at once.
 - Reviewers are kept away from the knowledge base and the case lists by a

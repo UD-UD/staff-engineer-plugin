@@ -139,3 +139,35 @@ Each case is named, by its id, in the test that proves it.
 - C12.31 a file in a build service's own folder (.github, .gitlab, .circleci, .buildkite) is never a test file
 - C12.32 a relative about or guards path given to facts add or facts guard is read from the current folder and stored from the top of the checkout, as facts about reads it; one that leaves the checkout is refused
 - C12.33 without python3 the wired hook command does nothing and exits 0; with it, the hook runs
+
+## Step 13
+
+- C13.1 after a first se board sync of a plain .se folder that already holds a knowledge item and the hook's already-shown records, the se-board branch on the remote holds neither, and still holds the epic and the ids file
+- C13.2 an item added after .se became the board's checkout stays off the branch at the next sync
+- C13.3 with GIT_LITERAL_PATHSPECS=1 set, sync still leaves the knowledge folder out and still saves the epics
+- C13.4 a knowledge folder spelt Knowledge is left out as well
+- C13.5 after a sync, facts list still prints the local items and the hook still shows a confirmed one in a new session
+- C13.6 a knowledge item that arrives from the remote se-board branch is not shown by the hook; nothing else from that folder is shown either; a FACTS_DIR store is still shown
+- C13.7 when the se-board branch carries a knowledge folder, sync says in one line that it is not shown to agents, and its exit status is what it would have been
+- C13.8 sync run from a linked worktree of the project leaves the knowledge folder out too
+- C13.9 a second machine that syncs gets the epics and no knowledge folder
+- C13.10 facts about prints no item from a knowledge folder that git tracks, in the project's own index or in the board's checkout, and says why in one line; facts list still prints every item; a FACTS_DIR store is still read
+- C13.11 facts check compares nothing on a knowledge folder that git tracks, in the project's own index or in the board's checkout: it says why in one line, exits 0 and with --json prints every list empty; a FACTS_DIR store is still checked
+- C13.12 a knowledge folder the branch spells with a letter the file system folds to the same name (the Kelvin sign for K) is left out of what sync saves, and sync says the branch carries one
+- C13.13 when a file the branch carries in its knowledge folder was changed here and the branch has moved on, sync stops before anything is rewritten: it names the file and the two ways out, pushes nothing, leaves the changed file exactly as it was and adds no stash entry; when the branch has not moved, the same sync goes through and the change stays here
+- C13.14 when the branch brings a knowledge file under the name of one of your own, sync stops with a plain line naming the file, and your file is untouched
+- C13.15 se help and the board skill both say that sync leaves the knowledge base on this machine
+- C13.16 with GIT_ICASE_PATHSPECS=1 or GIT_GLOB_PATHSPECS=1 set, sync still exits 0, saves the epics and leaves the knowledge folder out
+- C13.17 with the knowledge folder named in the user's own ignore rules, a later sync that brings a file under the name of one of your own still stops and your file keeps its content
+- C13.18 on a first sync, a local knowledge file that is byte for byte the branch's goes through
+- C13.19 without python3, sync stops with one line saying it needs python3 and changes nothing
+
+## Step 14
+
+- C14.1 the se cases test file, run by itself, keeps se's list of projects inside its own temp folder and never in the real home folder
+
+## Step 15
+
+- C15.1 the plan skill says a card's idea is the objective, and that the grill round still runs and asks only what the idea leaves open
+- C15.2 the plan skill still names all of: the plain-words opening, the files and test plan sections, a title on every wave, and the cases file
+- C15.3 the plan skill does not call the status view the board where it says which list shows a draft

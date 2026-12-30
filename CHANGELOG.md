@@ -31,7 +31,7 @@ release first.
   its repository, so cloud sessions and other machines see the same epics.
   It never forces a push, and when two machines changed the same line it
   stops with nothing lost. Until it is run in a project, nothing leaves the
-  machine.
+  machine. The knowledge base in `.se/knowledge/` is left out of the sync.
 - `/se:board`: write down an idea, break an epic into tasks, and open or
   read the board when asked.
 - Every card has a short id such as `SE-002` that is never used again. The
@@ -71,7 +71,9 @@ release first.
 - A hook shows an agent what is on record for a file the first time it reads
   or edits it, with the edit tools or a shell command that names the file,
   once per file. Nothing is added to session start, and nothing is shown
-  from a knowledge folder that git tracks: it came with the repository.
+  from a knowledge folder that git tracks, in the project or on the board's
+  `se-board` branch: it came with the repository. `facts about` prints
+  nothing from such a folder either, and `facts check` compares nothing.
 - `se cases`: exits 1 when a case in `docs/plan/<branch>.cases.md` is not
   named on a line the branch added to a test file, and 2 on a list line
   under a step that is not a case. A file under `docs/` or a build service's

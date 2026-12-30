@@ -1,5 +1,19 @@
 # Right the first time (working rules, cases, knowledge base)
 
+## In plain words
+
+Builders used to hand back a feature with two or three problems that took two or three more
+rounds to fix, often because nobody remembered how an earlier feature worked. Now a plan is
+talked through with you before anything is written down, and it lists the awkward cases each
+step must handle before any code exists. The project keeps a small record of past pitfalls and
+of behaviours that must keep working, and shows the right ones to an agent when it opens a
+file. Reviewers are shown none of this, so they judge the work cold, and a pull request that
+removes a test guarding a recorded behaviour stops for a second opinion. We will know it works
+when the next three features each come back from their first review with at most one real
+problem.
+
+## Status and inputs
+
 Status: approved by the owner on 2026-12-29 ("Yes - approved - start building").
 Baseline before any change: `bash tests/run.sh` PASS.
 
@@ -147,6 +161,28 @@ words in its list of stage boundaries (45 bytes free of 6,400).
 it and its ignore entry), `scripts/se` (`cases`), `scripts/facts` (new; the
 hook is its `hook` verb, so there is no separate hook script),
 `hooks/hooks.json`, `tests/`, `README.md`, `CHANGELOG.md`, `docs/decisions/`.
+
+## Test plan
+
+- A plan is discussed in chat first, and the document is written once, after you have replied.
+  - how: wording tests on the plan skill and the principles file; one three-turn headless run.
+- Every awkward case a step must handle is named in a test before the step counts as done.
+  - how: `se cases` on fixture repositories, exit 1 then 0; integration level.
+- A recorded pitfall or behaviour can be added, confirmed, closed and found again by file.
+  - how: `facts` on fixture repositories with a fixed date; integration level.
+- An agent is shown what is on record for a file the first time it opens it, and only once.
+  - how: the hook fed tool-call JSON by hand; one live run with the plugin loaded.
+- A reviewer is refused the record and the case lists.
+  - how: the hook fed a reviewer's reads and shell commands; denied and allowed lists.
+- A branch that removes a test guarding a recorded behaviour is stopped before its pull request.
+  - how: `facts check` on a fixture branch, exit 1, then 0 once the behaviour is closed.
+- Nothing is shown from a record that came with a repository instead of from you.
+  - how: clones, a submodule, other spellings of the folder, git's pathspec settings.
+- Saving the board to GitHub leaves the record on this machine, and a record that arrives from
+  GitHub is not shown to agents.
+  - how: `se board sync` between two clones through a bare repository.
+- Everything passes together with the project board.
+  - how: the whole suite after merging main.
 
 ## Non-goals
 
@@ -367,9 +403,40 @@ malformed cases file.
 - The peer agent is `agents/peer.md`, model `fable`, read-only. Its ruling
   starts with `REMOVAL MAKES SENSE` or `REMOVAL DOES NOT MAKE SENSE`.
 
+## Fit with the project board (2026-12-30)
+
+Main gained the project board (pull request 29) while this branch was open. The owner asked
+how this work adds to it, was shown the findings in chat, and decided on 2026-12-30
+("Recommendatiosn looks good on all 3", "work inn this worktree"):
+
+1. The knowledge base does not travel with `se board sync`. It stays on this machine.
+2. The owner will confirm knowledge items on the board page (the second pull request).
+3. "Engineering ready" will also need the case list, as a reason the board prints, not a block
+   (the second pull request).
+
+**Why step 13 is needed.** Both features keep their files in `.se/`. Tried together in a
+throwaway repository: `se board sync` ran `git add -A` in `.se/`, so a knowledge item and the
+hook's "already shown" records reached the `se-board` branch on the remote. After a sync the
+folder is a checkout of that branch, so an item pushed there from anywhere arrives in
+`.se/knowledge/` and the hook showed it as "confirmed by the owner". The check that stops a
+tracked knowledge folder looked only at the main checkout's own index, which never holds `.se`.
+
+**This pull request** (steps 13 to 16): main merged in, the sync overlap closed, the plan skill
+one flow, this plan readable on its own card.
+
+**The second pull request** (not in this branch's steps): the card shows what is on record for
+its files, how many cases have a test, whether a guard test was removed, and what the work
+taught that waits for the owner's yes; the two decisions above; reviewers refused the card
+view once it shows knowledge.
+
+Merge of main (`b54a491`): four files conflicted (`scripts/se`, `skills/plan/SKILL.md`,
+`README.md`, `CHANGELOG.md`). Both sides are kept everywhere. In the plan skill the board's
+bullet about a card's idea stays in step 1 and the old grill bullet is gone, because this
+branch made the grill round a step of its own.
+
 ## TODO
 
-Wave 1 (try-out, no shipped code):
+Wave 1 (try-out, no shipped code): Three unknowns tried first
 - [x] 1. Text added by a hook at edit time reaches a builder subagent → verify: a headless run's transcript shows the subagent acting on it, or the fallback is recorded here
   - Yes (Claude Code 2.1.358, 2026-12-29). The builder subagent added the marker line and named the fact in its report. The text arrived with its first Edit, after that edit was composed, so it needed a second edit. Wave 3: deliver on the first Read of a file as well as on Edit and Write.
 - [x] 2. A hook can refuse one agent type a path → verify: transcript shows the reviewer refused and the main session not, or the limit is recorded here
@@ -378,7 +445,7 @@ Wave 1 (try-out, no shipped code):
   - Yes. `claude plugin validate` passed with `model: fable`; the run's usage lists `claude-fable-5-2` for the subagent.
   - Evidence for 1-3: `scratchpad/tryout/out/` in this worktree (not committed).
 
-Wave 2 (parallel):
+Wave 2 (parallel): Working rules, the record and the case check
 - [x] 4. The plan flow is objective, homework, grill, findings, conclusion, one write, one page; the stage boundaries name the doc update → verify: wording tests green; the principles file within its byte budget
   - Done. 38 wording tests. The principles file gained its own line, "Discuss first; write docs once concluded.", instead of an entry in the list of boundaries that wait for an explicit go-ahead: the owner decided the session judges the conclusion itself. File is 6,399 of 6,400 bytes.
   - A three-turn trial run (Sonnet) first wrote the plan in the turn that first showed it. The skill now also requires that the owner has replied to the plan as it stands. Rerun: questions, then the plan in chat with nothing written, then one write after "looks right", then a stop for approval. Evidence: `scratchpad/e2e/out/` (not committed).
@@ -387,7 +454,7 @@ Wave 2 (parallel):
 - [x] 6. `se cases` fails a step whose case has no test → verify: exits 1 then 0 on a fixture; `se plans` does not list a cases file
   - Done. 56 tests. With no base branch to compare against it exits 1 and says nothing was checked. A cases file in the archive is found like a filed plan.
 
-Wave 3:
+Wave 3: Plans, builders and the hook use them
 - [x] 7. A plan lists what already exists in the paths it touches and carries a case list per step from a blind case hunt → verify: fixture plan run
   - Done as wording: 45 tests. The plan skill asks `facts about` for each path, keeps pitfalls out of the plan, writes the cases file and runs the case hunt blind. The inquisitor and check-sins gained a cases mode.
   - Live: in a trial plan run on a fixture with one confirmed behaviour, the homework named that behaviour and said it would be kept. The case hunt itself was not run live.
@@ -401,8 +468,24 @@ Wave 3:
 - [x] 11. Reviewers are passed nothing from the store or the case lists → verify: dispatch text test
   - Done. The staff reviewer also keeps `*.cases.md` out of the diffs it runs: the file is part of the branch, so a plain diff would have shown it.
 
-Wave 4:
+Wave 4: Docs and blind review
 - [x] 12. README, CHANGELOG and decision entries match what was built; full suite; blind staff review → verify: suite green with no new failure against the baseline; findings fixed or put to the owner
   - Done. Suite: 1,933 pass, 0 fail (1,004 before the build; 14 more are skipped where there is no terminal). `claude plugin validate` passes. Three decision entries.
   - Three blind review rounds, none given the store or the case lists. Round 1: 1 blocker (the removed-guard check also stopped branches that never had the test) and 10 should-fix. Round 2: 0 blockers, 5 should-fix. Round 3: 0 blockers, 2 should-fix, "safe to commit". All fixed test-first, as step 12 cases. That is well over the target of one real problem at first review; this build's case lists were written by the session without the blind case hunt.
   - Left as limits, in the README: a reviewer's search of the whole repository can still show case-list lines; a renamed and heavily rewritten test file counts every line; tests inside source files are not seen as tests.
+
+Wave 5 (parallel): Fit with the project board
+- [x] 13. Saving the board to GitHub leaves the knowledge base and the hook's records on this machine, and a knowledge item that arrives from the `se-board` branch is not shown to agents → verify: sync tests and hook tests green; `se cases --step 13` exits 0
+  - Done by one builder in four passes, 19 cases. Sync stages everything and then takes a knowledge folder back out, its name folded the way the file system folds it (a capital K, the Kelvin sign), whatever git's pathspec settings say. The hook, `facts about` and `facts check` do nothing with a knowledge folder the board's checkout tracks, as with one the project tracks. Sync says in one line when the branch carries such a folder.
+  - Beyond the step as first written: `facts about` and `facts check` go quiet on any tracked store (the plan skill's homework and the pr step run them, so a planted item reached an agent that way); sync needs python3; sync stops, pushing nothing, when a file the branch carried was changed here and the branch moved on, or when the branch brings a file under the name of one of the owner's own.
+  - A first version stashed a changed carried file around the rebase. The review showed a stash that cannot be put back reported as a clean sync, with conflict markers left behind. It was replaced by the plain stop.
+- [x] 14. A test file run by itself never writes to the real list of projects → verify: `se cases --step 14` exits 0
+  - Done by the session, not a builder (one line and one test). Each of this branch's nine test files was run alone with a throwaway home folder: only `tests/test-se-cases.sh` wrote a list there. It now sets `SE_HOME` as main's test files do. The case was narrowed to that file; no script can tell in general which test files run `se` inside a repository.
+- [x] 15. The plan skill is one flow with the board: a card's idea is the objective and the grill round still runs → verify: wording tests green; `se cases --step 15` exits 0
+  - Done. Three sentences changed: a card's idea is the objective and the grill round still runs; two places that called the status view "the board" now say "the status view". 12 wording tests.
+- [x] 16. This plan opens in plain words, has a plain test plan and a title on every wave → verify: `se board card right-first-time` prints them
+
+Wave 6: Docs and blind review of the fit
+- [x] 17. README, CHANGELOG and one decision entry say that the knowledge base stays on this machine; full suite; blind staff review → verify: suite green; findings fixed or put to the owner
+  - Done. Two blind review rounds by the staff reviewer, given the change and this plan, not the case lists or the knowledge base. Round 1: no blocker, 3 should-fix (the stash above; `facts check` still read a carried store; the Kelvin-sign folder was matched on the read side only) and 3 consider. All fixed, tests first. Round 2: no blocker, no should-fix, 3 consider (two git pathspec settings broke the unstage step; three behaviours had no test that fails without them; one README sentence). All closed; each of the three new tests was shown to fail with its protection removed. The fixes of round 2 were checked by the suite, not by a third review.
+  - Left as it is, outside this change: on main, `se board sync` prints one raw git line under `GIT_LITERAL_PATHSPECS=1` and still works; some test starts the real `claude` program with the caller's home folder (seen by the reviewer, not traced).
