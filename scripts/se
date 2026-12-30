@@ -163,6 +163,8 @@
 #                     or full path) keeps one off. Both work anywhere.
 #   board sync        keeps .se/ on a se-board branch of this repository: commits
 #                     your edits, takes in others' and pushes the branch to origin.
+#                     The knowledge base (.se/knowledge/) is left out and stays
+#                     on this machine.
 #   board open
 #   board stop
 #                     one board page for every project, in one browser tab: safe to
@@ -4300,12 +4302,52 @@ board_attach() { # dir aside
   [ ! -d "$aside" ] || board_bring_in "$aside" "$dir"
 }
 
+# Of the NUL-separated paths on stdin, those in a knowledge folder, its name
+# folded as scripts/facts folds it (git's icase is ASCII only). "top" prints each
+# such folder once, "paths" every path; one a line.
+board_knowledge() { # top|paths
+  python3 -I -c '
+import sys
+seen = set()
+for path in sys.stdin.buffer.read().split(b"\0"):
+    top = path.split(b"/")[0]
+    if not path or top.decode("utf-8", "replace").casefold() != "knowledge":
+        continue
+    line = top if sys.argv[1] == "top" else path.replace(b"\n", b"?")
+    if line not in seen:
+        seen.add(line)
+        sys.stdout.buffer.write(line + b"\n")
+' "$1"
+}
+
+# Stops the sync when what the branch brings ($2: git arguments listing it) holds
+# a knowledge file where this machine has a different one of its own.
+board_knowledge_clash() { # repo folder ref same-is-fine-or-empty git-list-args...
+  local repo=$1 dir=$2 ref=$3 same=$4 paths p clash=""
+  shift 4
+  paths=$(set -o pipefail; git -C "$repo" "$@" | board_knowledge paths) || return 1
+  while IFS= read -r p; do
+    [ -n "$p" ] && { [ -e "$dir/$p" ] || [ -L "$dir/$p" ]; } || continue
+    [ -z "$same" ] || ! git -C "$repo" cat-file blob "$ref:$p" 2>/dev/null | cmp -s - "$dir/$p" || continue
+    clash="${clash:+$clash, }$p"
+  done <<< "$paths"
+  [ -z "$clash" ] && return 0
+  printf 'se board sync: the se-board branch brings %s, which is also a file of your own, so nothing was pushed. Move yours aside, or take the folder off the branch (see the README)\n' "$clash" >&2
+  return 1
+}
+
 cmd_board_sync() {
   local dir="$main_checkout/.se" aside="$main_checkout/.se.local"
   local fresh="" origin="" reachable="" made="" pulled="" push="" out rc paths f n=0 summary
+  local ref staged changed
   if [ $# -gt 0 ]; then
     echo "se board: unknown argument '$1' (try: se help)" >&2
     return 2
+  fi
+
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "se board sync: needs python3" >&2
+    return 1
   fi
 
   # Everything that could lose work is refused before anything changes.
@@ -4347,11 +4389,32 @@ cmd_board_sync() {
     esac
   fi
 
+  # A first sync would set your own knowledge file aside and put theirs in its place.
+  if [ -n "$fresh" ]; then
+    ref=refs/heads/se-board
+    git -C "$main_checkout" rev-parse -q --verify "$ref" >/dev/null || ref=refs/remotes/origin/se-board
+    if git -C "$main_checkout" rev-parse -q --verify "$ref" >/dev/null; then
+      board_knowledge_clash "$main_checkout" "$dir" "$ref" same-is-fine ls-tree -r -z --name-only "$ref" || return 1
+    fi
+  fi
+
   if [ -n "$fresh" ]; then board_attach "$dir" "$aside" || return 1; fi
   board_exclude
   board_exclude .se.local
 
   git -C "$dir" add -A || return 1
+  # The knowledge folder stays on this machine. Unstaged afterwards: an exclude
+  # pathspec makes add fail when the user's own ignore rules name the folder.
+  staged=$(set -o pipefail
+    git -C "$dir" diff --cached --no-renames --ignore-submodules=none --name-only -z |
+      board_knowledge top) || return 1
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    # The caller's pathspec settings are dropped: git refuses some of them
+    # together with literal, which would leave the folder staged.
+    (unset GIT_LITERAL_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS GIT_GLOB_PATHSPECS
+     git --literal-pathspecs -C "$dir" reset -q -- "$f") || return 1
+  done <<< "$staged"
   if ! git -C "$dir" diff --cached --quiet; then
     # No commit hooks: they are written for the project's code, and may add trailers.
     git -C "$dir" -c core.hooksPath=/dev/null commit -q -m 'board: sync' || return 1
@@ -4359,10 +4422,29 @@ cmd_board_sync() {
   fi
   [ -z "$made" ] || authorship_warning "$(claude_authored -1 "$made")"
 
+  for ref in HEAD refs/remotes/origin/se-board; do
+    if [ -n "$(git -C "$dir" ls-tree -z --name-only "$ref" 2>/dev/null | board_knowledge top)" ]; then
+      echo "se board sync: se-board carries a knowledge folder; it is not shown to agents"
+      break
+    fi
+  done
+
   if [ -n "$reachable" ]; then
     if git -C "$dir" rev-parse -q --verify refs/remotes/origin/se-board >/dev/null &&
        ! git -C "$dir" merge-base --is-ancestor refs/remotes/origin/se-board HEAD; then
       pulled=1
+      # A carried knowledge file is never committed, so a change to one would
+      # stop the rebase, and stashing it can leave conflict markers behind.
+      changed=$(set -o pipefail
+        git -C "$dir" -c diff.autoRefreshIndex=true diff --no-renames --name-only -z |
+          board_knowledge paths) || return 1
+      if [ -n "$changed" ]; then
+        printf 'se board sync: %s changed here and the branch carries it, so nothing was pushed. Put the file back as the branch has it, or take the folder off the branch (see the README)\n' \
+          "$(printf '%s\n' "$changed" | awk '{ printf "%s%s", sep, $0; sep = ", " }')" >&2
+        return 1
+      fi
+      board_knowledge_clash "$dir" "$dir" refs/remotes/origin/se-board "" \
+        diff --no-renames --name-only -z --diff-filter=A HEAD refs/remotes/origin/se-board || return 1
       if ! out=$(git -C "$dir" -c core.hooksPath=/dev/null -c rebase.autoStash=false \
           rebase -q refs/remotes/origin/se-board 2>&1); then
         paths=$(git -C "$dir" -c core.quotePath=false diff --name-only --diff-filter=U |

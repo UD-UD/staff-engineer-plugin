@@ -569,7 +569,16 @@ def cmd_list(place, args):
                                        " ".join(item.claim.split())))
 
 
+NOT_SHOWN = ("nothing is shown from a knowledge folder that git tracks, "
+             "because it came with the repository")
+
+
 def cmd_about(place, args):
+    if shipped(place):
+        warn(NOT_SHOWN)
+        if args.json:
+            emit({"items": []})
+        return
     paths, folders, words = [], [], []
     for arg in args.terms:
         if not arg.strip():
@@ -748,13 +757,18 @@ def replaced_files(root, item):
 
 
 def cmd_check(place, args):
+    report = {k: [] for k in ("removed_guards", "lost_on_base", "not_on_branch", "touched",
+                              "stale_about", "replaced_decisions", "unguarded")}
+    if shipped(place):  # a claim that came with the repository fails nothing
+        warn(NOT_SHOWN)
+        if args.json:
+            emit(report)
+        return 0
     items, broken = load(place.store)
     if broken:
         for message in broken:
             warn(message)
         return 2
-    report = {k: [] for k in ("removed_guards", "lost_on_base", "not_on_branch", "touched",
-                              "stale_about", "replaced_decisions", "unguarded")}
     confirmed = [i for i in items if i.get("status") == "confirmed"]
     skipped = None
     if items:
@@ -1118,7 +1132,22 @@ def tracked(main):
     # .se itself, as a submodule is tracked there and not below; any case, as on a file
     # system that ignores case .SE is the same folder; and the magic read as magic,
     # whatever GIT_LITERAL_PATHSPECS says
-    return git(main, "--no-literal-pathspecs", "ls-files", "-z", "--", ":(icase).se") != b""
+    if git(main, "--no-literal-pathspecs", "ls-files", "-z", "--", ":(icase).se") != b"":
+        return True
+    # .se as the board's own checkout has its own index, where what came from the
+    # se-board branch is tracked. Names are folded here: git's icase is ASCII only.
+    inner = os.path.join(main, ".se")
+    if not os.path.lexists(os.path.join(inner, ".git")):
+        return False
+    paths = git(inner, "ls-files", "-z")
+    return paths is None or any(
+        os.fsdecode(p).split("/")[0].casefold() == "knowledge" for p in paths.split(b"\0"))
+
+
+def shipped(place):
+    """Whether the store's items are not to be passed on as the owner's word. A store
+    FACTS_DIR names (place.main is None) is the user's own choice."""
+    return bool(place.main) and os.path.isdir(place.store) and tracked(place.main)
 
 
 def item_paths(cwd, target):
@@ -1135,7 +1164,7 @@ def item_paths(cwd, target):
             forms.append(os.path.relpath(path, here.root))
     if place is None or not os.path.isdir(place.store):
         return None
-    if place.main and tracked(place.main):  # a store FACTS_DIR names is the user's own choice
+    if shipped(place):
         return None
     return place.store, forms
 
