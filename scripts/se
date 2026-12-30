@@ -3509,7 +3509,10 @@ cmd_board_add() { # [--details text] [--] text...
   fi
   # The new card would take over that work's column.
   archived=$(board_archived)
-  if [ -n "$(board_branch_of "$name")" ] || board_finished "$name"; then
+  board_prs_fetch
+  local prs=$board_prs heads=("worktree-$name" "feature/$name" "$name")
+  if [ -n "$(board_branch_of "$name")" ] || board_finished "$name" ||
+     [ -n "$(board_pr OPEN "" "${heads[@]}")$(board_pr MERGED "" "${heads[@]}")" ]; then
     echo "se board add: '$name' is already the name of other work here; word the idea differently" >&2
     return 1
   fi
@@ -3933,7 +3936,12 @@ board_card_view() { # card records
       if (key != "none" && key != "wait" && id != "") print "  in a session: work on " id
       if (sid != "") {
         # The line is pasted into a shell, so a path that is not one plain word is quoted.
-        if (spath !~ /^[A-Za-z0-9_.\/-]+$/) { gsub(/\047/, "\047\\\\\047\047", spath); spath = "\047" spath "\047" }
+        # Joined, not gsub: awks disagree on backslashes in a replacement.
+        if (spath !~ /^[A-Za-z0-9_.\/-]+$/) {
+          np = split(spath, part, "\047"); spath = "\047" part[1]
+          for (i = 2; i <= np; i++) spath = spath "\047\\\047\047" part[i]
+          spath = spath "\047"
+        }
         print "resume: cd " spath " && claude --resume " sid
       }
       if (nl) { heading("IN PLAIN WORDS"); for (i = 1; i <= nl; i++) print "  " plain[i] }

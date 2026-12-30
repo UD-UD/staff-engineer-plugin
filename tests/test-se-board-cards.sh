@@ -443,6 +443,47 @@ mkdir -p "$sessions"
 printf '{"type":"summary","aiTitle":"Fix","cwd":"%s"}\n' "$spreal" > "$sessions/spaced-333.jsonl"
 assert_contains "a path with a space is quoted in the resume command" "$(run "$sp" card MS-001)" "resume: cd '${spreal}' && claude --resume spaced-333"
 
+# An apostrophe ends a quoted word, so it has to be written outside the quotes.
+ap="$tmpdir/o'k shed"
+new_repo "$ap"
+run "$ap" add -- "Fix it" >/dev/null
+add_wt "$ap" fix-it
+apreal=$(cd "$ap/.claude/worktrees/fix-it" && pwd -P)
+sessions="$home/.claude/projects/$(printf '%s' "$apreal" | sed 's/[^A-Za-z0-9]/-/g')"
+mkdir -p "$sessions"
+printf '{"type":"summary","aiTitle":"Fix","cwd":"%s"}\n' "$apreal" > "$sessions/apos-444.jsonl"
+line=$(run "$ap" card OKS-001 | grep '^resume: ')
+assert_eq "a path with an apostrophe is quoted for the shell" \
+  "resume: cd '$(cd "$tmpdir" && pwd -P)/o'\\''k shed/.claude/worktrees/fix-it' && claude --resume apos-444" "$line"
+printf '%s\n' "${line#resume: }" | bash -n 2>/dev/null
+assert_eq "and the shell can read that command" "0" "$?"
+
+# --- an idea may not take a name a pull request already owns -----------------------------------
+
+pn="$tmpdir/pr-names"
+new_repo "$pn"
+run "$pn" add -- "First" >/dev/null
+printf '7\tdocs\tMERGED\taaa\n9\tfeature/search\tOPEN\tbbb\n11\tworktree-export\tOPEN\tccc\n12\tretired\tCLOSED\tddd\n' > "$tmpdir/names.prs"
+for word in Docs Search Export; do
+  name=$(printf '%s' "$word" | tr '[:upper:]' '[:lower:]')
+  assert_eq "add refuses '$name', which a pull request owns" \
+    "se board add: '$name' is already the name of other work here; word the idea differently" \
+    "$(FAKE_GH_OUT="$tmpdir/names.prs" run "$pn" add -- "$word")"
+  assert_eq "with a failure status for '$name'" "1" "$(FAKE_GH_OUT="$tmpdir/names.prs" status_of "$pn" add -- "$word")"
+  assert_eq "and no epic file for '$name'" "no" "$([ -e "$pn/.se/epics/$name.md" ] && echo yes || echo no)"
+done
+assert_eq "a refused idea takes no id" "1${t}epic${t}first" "$(cat "$pn/.se/ids")"
+assert_eq "a closed pull request does not hold its name" "added idea: retired (.se/epics/retired.md)" \
+  "$(FAKE_GH_OUT="$tmpdir/names.prs" run "$pn" add -- "Retired")"
+
+nogh="$tmpdir/nogh"
+mkdir -p "$nogh"
+for tool in bash sh env git sed cat grep awk date stat tr head tail basename dirname mkdir rmdir rm wc sort cut mv sleep; do
+  tp=$(command -v "$tool" 2>/dev/null) && [ -x "$tp" ] && ln -sf "$tp" "$nogh/$tool"
+done
+assert_eq "with no gh a fresh name is still added" "added idea: fresh (.se/epics/fresh.md)" \
+  "$(cd "$pn" && HOME="$home" PATH="$nogh" SE_COLOR=never "$se" board add -- "Fresh" 2>&1)"
+
 # Ideas are numbered as they are written down, not in the order of their file names.
 ord="$tmpdir/ordered"
 new_repo "$ord"
