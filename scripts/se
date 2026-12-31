@@ -107,12 +107,23 @@
 #                     plan or an origin remote, or unless the plan's last
 #                     Handoff note is from today and points the right way
 #                     (`### Handoff → cloud, <date>`; `→ local` in the cloud).
-#                     Then it pushes, never forced, and prints the
-#                     `claude --cloud` command and the claude.ai route — or,
-#                     in the cloud, `se pickup`.
+#                     Then it pushes, never forced. Without --start it only
+#                     prints the `claude --cloud` command and the claude.ai
+#                     route — or, in the cloud, `se pickup`.
+#   handoff --start [--again]
+#                     after the push, start the cloud session and keep its
+#                     link with the branch. Waits at most SE_CLOUD_WAIT
+#                     seconds (default 60) for the address; prints the command
+#                     instead when it cannot start. While a link is kept a
+#                     second start is refused, unless --again is given.
 #   pickup            back at the desk: fetch the branch, fast-forward to the
-#                     cloud's commits, print its last Handoff note. Refuses
-#                     uncommitted work and diverged histories, moving nothing.
+#                     cloud's commits, print its last Handoff note. Also looks
+#                     at origin's claude/ branches for one that hands this
+#                     branch back. Refuses uncommitted work and diverged
+#                     histories, moving nothing. Prints the kept link. handoff,
+#                     pickup and teardown try a refused SSH connection to
+#                     github.com once more over https (SE_GITHUB_HTTPS names
+#                     another base than https://github.com/).
 #   codex             is the Codex CLI usable? Prints `codex: ready (<version>)`
 #                     and exits 0; `codex: not installed` or `codex: installed
 #                     but not logged in — run codex login` and exits 1. Needs

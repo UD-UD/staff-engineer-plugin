@@ -98,3 +98,15 @@ Nothing is recorded in the knowledge base for these files (checked 2026-12-31).
 - C7.6 the README says the https fallback is for GitHub only and uses whatever credential the machine has saved, and that the 30-minute checks stop when the Claude window closes
 - C7.7 the status and limitations live in docs/status-and-limitations.md with every point the README section had, and the README keeps a short section that links to the page
 - C7.8 the page's point on the git guard no longer says the whole command string is scanned, and names what still gets the whole-line check
+
+## Step 10
+- C10.1 a card whose branch has a kept cloud session and whose plan's last note points to the cloud says it was handed to the cloud on that date and carries the session's address, in the terminal board and in the data the page reads
+- C10.2 a card whose branch has no kept session says nothing about the cloud, and its record is the same as before
+- C10.3 a kept session whose plan's last note already points to local still shows the link, without saying the work is in the cloud
+- C10.4 a kept value that is not session_ followed by letters and digits (an address of another site, script text) is never shown as a link or put into the page
+- C10.5 the page shows the address as a link to claude.ai/code that opens in a new tab and cannot reach the board page from there
+- C10.6 the card's column is the same with and without a kept session
+- C10.7 a branch no epic lists shows its link on its card under No epic, from the main checkout and from a worktree alike
+- C10.8 nothing about the session is written under .se/, and se board sync sends none of it
+- C10.9 with two projects on one board, a session kept in one project's repository shows only on that project's card
+

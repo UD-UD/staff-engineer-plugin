@@ -6,6 +6,43 @@ release first.
 
 ## [Unreleased]
 
+### Added
+
+- `se handoff --start` pushes and then starts the cloud session itself,
+  waiting at most `SE_CLOUD_WAIT` seconds (default 60) for its address. The
+  link is kept with the branch, and a second start is refused while it is
+  kept, unless given `--again`. When the session cannot be started, the
+  command and the phone route are printed as before. Plain `se handoff` still
+  only prints the command, and `--start` is refused in a cloud session.
+- The status board's "handed to the cloud" line shows the session's link.
+
+### Changed
+
+- The `handoff` skill needs one yes: it runs `se handoff --start`, checks on
+  the cloud session every 30 minutes while the Claude window is open (when it
+  has a tool that reads cloud sessions), and runs `se pickup` when the
+  session has finished.
+- `se pickup` also looks at origin's `claude/*` branches, where a cloud
+  session may work. It fast-forwards to the one whose copy of the plan
+  carries a new hand-back note and holds this commit, stops when there are
+  two, and names one without a new note and leaves it alone. It prints the
+  kept link and removes it once the plan's last note points to local.
+- The README's "Status & known limitations" section moved to its own page,
+  `docs/status-and-limitations.md`; the README links to it.
+
+### Fixed
+
+- When the SSH connection to github.com is refused or unreachable,
+  `se handoff`, `se pickup` and `se teardown` try once more over https, with
+  the address rewritten for that one command (`SE_GITHUB_HTTPS` names another
+  base). GitHub only, with whatever credential the machine has saved. A
+  rejected push is never tried again, and nothing is saved to git config.
+- The git guard judges the hook-skipping and forcing flags per command: a
+  flag on a neighbouring command or inside a commit's quoted message no
+  longer blocks, and one inside a group of short options is now caught. Shell
+  text given to `bash -c`, `sh -c`, `zsh -c` and `eval` is judged too. Where
+  the text cannot be split with certainty, the old whole-line check runs.
+
 ## [0.7.0] - 2026-12-31
 
 ### Added

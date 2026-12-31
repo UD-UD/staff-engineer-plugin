@@ -191,6 +191,8 @@ back to today's whole-line check, so it never becomes looser by failing.
 - `tests/test-git-guard.sh` — changed: new cases added, none removed.
 - `skills/handoff/SKILL.md`, `skills/status/SKILL.md` — changed: one yes, the link, the checks.
 - `README.md`, `CHANGELOG.md` — changed: what is true now.
+- `board/app.js`, `board/server.py`, `tests/test-se-board-cloud.sh` (new) — changed for step 10: the
+  card carries the cloud session's link.
 - `docs/status-and-limitations.md` — new: the README's "Status & known limitations" section,
   moved whole at the owner's ask of 2026-12-31 ("remove the status and limitation to its own page
   and just link the readme"); the README keeps a short section that links to it.
@@ -252,10 +254,13 @@ Wave 3: Start the cloud session on one command
 - [x] 5. `se handoff --start` starts the session once, keeps its link with the branch, refuses a second start, and prints the command when it cannot start; the status line and `se pickup` show the link → verify: a stand-in for `claude`; each failure path has a case Done: 17 cases; usage errors exit 2; when origin/<branch> is not recorded the run ends non-zero.
 
 Wave 4 (parallel): Say what is true now
-- [ ] 6. The skill asks once, starts, follows and picks up as described in part 5 → verify: read through against the trial's output; no step asks the owner to paste
-- [ ] 7. README, CHANGELOG, help text and the decision entry say what is true now → verify: `se decisions check` passes; no text still says `se` cannot start the session; the README's status and limitations live on their own page, every line of them kept, and the README links to it
+- [x] 6. The skill asks once, starts, follows and picks up as described in part 5 → verify: read through against the trial's output; no step asks the owner to paste Done: 10 cases.
+- [x] 7. README, CHANGELOG, help text and the decision entry say what is true now → verify: `se decisions check` passes; no text still says `se` cannot start the session; the README's status and limitations live on their own page, every line of them kept, and the README links to it Done: 8 cases; the limits page went from 28 points to 32, the old 28 kept (one rewritten: the guard).
 
-Wave 5: One real trip and a review
+Wave 5: The cloud session on the board card
+- [ ] 10. A card whose branch was handed to the cloud shows that, with the date and a link to the session, in the terminal board and on the board page; nothing about it is saved in `.se/` or synced (added 2026-12-31 at the owner's ask: "Should the claude session details go on the story card in the board", "Yes add it") → verify: new cases fail first, then pass; the existing board tests unchanged
+
+Wave 6: One real trip and a review
 - [ ] 8. One real round trip on a throwaway branch, from one command to the work back at the desk, with nothing pasted → verify: the output recorded here
 - [ ] 9. Whole suite on the Mac and in CI, one review → verify: `bash tests/run.sh` with no new failures against the baseline of 3155 passing
 
