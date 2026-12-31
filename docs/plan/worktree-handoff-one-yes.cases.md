@@ -117,3 +117,19 @@ Nothing is recorded in the knowledge base for these files (checked 2026-12-31).
 - C11.4 the hand-off skill says what to tell the owner when the folder is not trusted, and never answers the question itself
 - C11.5 the limits page says a folder Claude Code has not been used in gets the trust question first
 
+## Step 12
+- C12.1 an option value that the shell can still split or expand (an unquoted $ { * ? or [ in it) gets the whole-line check as well: git commit -am {x,--no-verify}, M="x --no-verify"; git commit -am $M, the same with --message $M and --author $A, git push -o $O with a forcing flag in O, and bash -c 'git commit -m $0' 'x --no-verify' are refused
+- C12.2 a value that stays one word is still skipped: git commit -m "$msg" alone, head -n 5 x; git commit -m "$msg", and rm -f x && git commit -m "why does this fail?" are allowed
+- C12.3 a git word that comes from a variable after a wrapper is refused as before: G="git commit"; timeout 60 $G --no-verify -m x
+- C12.4 ssh joins its arguments, so its command is judged whole: ssh host git commit -m 'x --no-verify' is refused, and ssh host git commit -m 'fix the build' is allowed
+- C12.5 searches and notes the old check allowed are allowed again: grep -rn "git push --force" skills/, rg 'git worktree remove --force' ., echo "never run git commit -n" >> notes.md and git log --grep="git push -f"
+- C12.6 a program that runs its argument is still judged strictly: ssh h 'git commit -n -m y', su -c 'git push -f', trap 'git commit -n -m y' EXIT and python3 -c "os.system('git commit -n')" stay refused
+- C12.7 the limits page says what the guard does with variables as it now is, and no longer says a git command inside another program's argument is judged "as strictly as before" without naming which programs
+
+## Step 13
+- C13.1 when SSH answers with GitHub's own denial (ERROR: Permission to acme/widgets.git denied to deploy-key.), se handoff makes no second attempt: exit 1, that reason shown, and the https stand-in is never contacted
+- C13.2 a refused key, a refused or timed-out connection and a host name that does not resolve each still get the second attempt
+- C13.3 when the https way was used, se handoff, se pickup and se teardown each say so in one line; when SSH worked, that line is absent
+- C13.4 se board card <id> prints the cloud session's line for a card that has one, dated or link only, and nothing about the cloud for a card that has none
+- C13.5 the README says what se pickup does when two claude/ branches hand back after origin/<branch> also moved: the first fast-forward stands and nothing more is changed
+

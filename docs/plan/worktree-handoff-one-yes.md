@@ -271,5 +271,9 @@ Wave 6: One real trip and a review
   - `se pickup`, again with SSH made to fail: fetched over https, `picked up 1 commit(s) from origin/handoff-trial-20261231`, printed the note and removed the kept link. Nothing was pasted at any point.
 - [ ] 9. Whole suite on the Mac and in CI, one review → verify: `bash tests/run.sh` with no new failures against the baseline of 3155 passing
 
+Wave 7 (parallel): Fixes from the review
+- [x] 12. The guard is never looser than the old whole-line check outside the two intended cases, and harmless searches the old check allowed are allowed again (blind review of 2026-12-31, items 1 to 3) → verify: new cases fail first, then pass; every existing guard case unchanged Done: 7 cases; compared with the old guard on 2,763 generated commands.
+- [x] 13. The https retry runs only when the SSH connection or key is refused, never after GitHub's own permission denial, and says when https was used; `se board card <id>` shows the cloud session; the README's pickup sentence is true (review item 4 and its two notes) → verify: new cases fail first, then pass Done: 5 cases.
+
 A release (version bump, tag) is its own step after the merge, on the owner's word: installed
 copies, on this Mac and in the cloud, change only then.

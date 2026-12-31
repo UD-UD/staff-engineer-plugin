@@ -15,8 +15,8 @@ First draft, evolving fast. Honest edges:
   a here-document, `xargs`, a script piped into a shell, the guard's own
   helper failing), when a command or git word comes from a variable, or when
   a value can still be split or expand (an unquoted `$`, `{`, `*`, `?` or
-  `[`). Not caught: a flag that arrives only through a variable's content
-  when its text is not on the line, an alias, a forced push written as
+  `[`). Not caught: a flag that reaches git only through a variable or the
+  environment while the command runs, an alias, a forced push written as
   `+refspec`, `-c core.hooksPath=...` and `HUSKY=0`. The guard's other rules
   (attribution, commits on `main`, debug tags and so on) still read the whole
   line, and `git commit -F file` messages aren't scanned.
