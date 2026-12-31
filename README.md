@@ -385,6 +385,8 @@ A ready card says how many waves it has.
 `~/.se/projects`, so `se board --all` prints every project on the machine and
 `se board open` shows them on one local page:
 
+<img src="assets/board-page.png" alt="The board page for a made-up shop project: six columns, Idea, Prioritised, Engineering ready, In progress, In review and Done. Each card shows its id and a line about where it stands; the card in progress shows its three waves with their step counts." width="100%">
+
 - One server ever runs. It holds one port (7373, or `SE_BOARD_PORT`), and a
   second one cannot start.
 - `se board open` opens a tab in your default browser only when none is open.
@@ -419,6 +421,22 @@ machine runs the same command and gets the same epics, ids and order. It never
 forces a push. If two machines changed the same line it stops, keeps yours and pushes
 nothing. The branch shows in the repository's branch list. The knowledge base
 (`.se/knowledge/`, below) is left out of the sync and stays on this machine.
+
+### One idea, from the board to a merge
+
+The board, the plan, the case list and the knowledge base are one flow. You
+decide at each line; `se` does the rest and waits for you at the next one.
+
+| | You | What happens |
+|---|---|---|
+| 1 | Write the idea down: `se board add "Show where a parcel is"` | A card in **Idea**, with an id that is never used again. |
+| 2 | `se board prioritise order-tracking`, and drag it to its place | **Prioritised**, in your order. |
+| 3 | Say "work on SH-006" in a session | A worktree named after the card. The plan starts from the idea's text: homework first (the code, past decisions, what `facts` has on record for the files), then a short round of questions, then the plan in chat. |
+| 4 | Approve the plan | The plan and its case list are written once. With a test plan, a file list and a check on every step, the card reads **Engineering ready**. |
+| 5 | Say go, one wave at a time | Each builder gets its step's cases and writes a failing test for every one. A hook shows it what is on record for each file it opens. The card is **In progress** and shows its waves. |
+| 6 | Read the review | A reviewer that was handed nothing from the case lists or the knowledge base. `se cases` and `facts check` must both pass. |
+| 7 | Approve the pull request | **In review**. If the branch removed a test that guards a recorded behaviour, a peer agent rules on it first. What the review found is offered to you as pitfalls to confirm, so the next plan starts with them. |
+| 8 | Merge, then `se teardown` | **Done**. The worktree and its branch are removed; nothing is forced. |
 
 ### What the project remembers
 
