@@ -393,6 +393,18 @@ has "C3.7 PWD is the copy" "$envfile" "PWD=$T/tmp/env/consult-"
 has "C3.7 what was asked does not name the real folder" "$(cat "$T/st/env/prompt")" "What was asked for: fix src/a.py"
 has "C3.11 --model passes exactly the name given" "$(arglist env)" " --model some-model-1 "
 
+# ---- only the repository's own path is taken out, never a longer name that starts like it
+names_in="a $REPO-legacy/server.js b ${REPO}_old c ${REPO}2 d $REPO.bak e ${REPO}é f"
+root_in="at $REPO: (in $REPO) then $REPO/src/a.py and $REPO. Also $REPO"
+root_out="at .: (in .) then src/a.py and .. Also ."
+printf '%s\n%s\n' "$names_in" "$root_in" >"$T/names.txt"
+c sib diagnose "$T/names.txt" -o "$T/out/sib.md"
+eq "C3.7 a sibling folder's path arrives whole in CONSULT-INPUT.md, the root in no form" \
+  "$names_in|$root_out|" "$(tr '\n' '|' <"$T/st/sib/copy/CONSULT-INPUT.md")"
+c sibask review --asked "$names_in $root_in" -o "$T/out/sibask.md"
+has "C3.7 a sibling folder's path arrives whole in the prompt, the root in no form" \
+  "$(cat "$T/st/sibask/prompt")" "What was asked for: $names_in $root_out"
+
 # ---- the owner's git settings touch neither the copy nor git run inside it
 H="$T/ownerhome"
 mkdir -p "$H/hooks" "$H/template" "$H/.config/git"
@@ -684,6 +696,16 @@ yes_ "C3.19 the file is scratchpad/consult-review-<date and time>.md at the top"
 rm -rf "$W/scratchpad"
 CWD="$W" c d4 plan "$T/snap.md"
 yes_ "C3.19 a missing scratchpad/ is created" test -f "$(answer_file d4)"
+mkdir "$T/out/isdir"
+for bad in "nodir|$T/out/no-such-folder/a.md" "isdir|$T/out/isdir"; do
+  n="o_${bad%%|*}"
+  # off: a ready check that ran first would exit 1
+  c "$n" SE_CONSULT=off review -o "${bad#*|}"
+  eq "C3.19 -o ${bad%%|*} is wrong usage, before the ready check" 2 "$(code "$n")"
+  c "$n" review -o "${bad#*|}"
+  eq "C3.19 -o ${bad%%|*} is wrong usage" 2 "$(code "$n")"
+  no_ "C3.19 -o ${bad%%|*} starts no engine" test -f "$T/st/$n/calls"
+done
 printf 'OLD\n' >"$T/out/old.md"
 stub old exit1
 c old review -o "$T/out/old.md"

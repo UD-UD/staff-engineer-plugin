@@ -220,6 +220,14 @@ class Repo:
 
 # ---- what goes into the copy
 
+def unname(roots, data):
+    """data without the real repository's path, leaving longer names that start like it."""
+    for root in sorted(roots, key=len, reverse=True):
+        root = os.fsencode(root)
+        data = data.replace(root + b"/", b"")
+        data = re.sub(re.escape(root) + rb"(?!\.?[A-Za-z0-9_\-\x80-\xff])", b".", data)
+    return data
+
 def left_out(path):
     parts = path.lower().split("/")  # lower: the disk may not tell .SE from .se
     if ".se" in parts or ".amp" in parts:
@@ -493,11 +501,7 @@ def consult(args, repo, work, wait):
         files = wanted[0][1]
         for path in [p for p in files if p.lower().split("/")[0] == INPUT.lower()]:
             del files[path]
-        files[INPUT] = ("100644", args.input)
-        for root in sorted(repo.paths, key=len, reverse=True):
-            files[INPUT] = ("100644", files[INPUT][1]
-                            .replace(os.fsencode(root) + b"/", b"")
-                            .replace(os.fsencode(root), b"."))
+        files[INPUT] = ("100644", unname(repo.paths, args.input))
     copy.fill(branch, wanted)
     name, env = NAMES[args.engine], engine_env(repo, copy.path)
     model = [] if args.model is None else [args.model]
@@ -591,6 +595,9 @@ def parse(argv):
         args.asked = re.sub(r"[\r\n]+", " ", args.asked)
     if args.output:
         args.output = os.path.abspath(args.output)
+        # found now, not after the engine has run and there is an answer to lose
+        if os.path.isdir(args.output) or not os.path.isdir(os.path.dirname(args.output)):
+            raise Usage()
     if words:
         try:
             with open(words[0], "rb") as f:
@@ -655,8 +662,7 @@ def main(argv):
         if re.fullmatch(r"[0-9]+", asked) and int(asked) > 0:
             wait = min(int(asked), 10 ** 9)
         if args.asked:
-            for root in sorted(repo.paths, key=len, reverse=True):
-                args.asked = args.asked.replace(root + "/", "").replace(root, ".")
+            args.asked = os.fsdecode(unname(repo.paths, os.fsencode(args.asked)))
         work = tempfile.mkdtemp(prefix="consult-")
         if inside(os.path.realpath(work), repo.paths):
             raise Stop("the temporary folder is inside the repository")
