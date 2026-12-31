@@ -540,7 +540,7 @@ def cmd_guard(place, args):
             raise Stop("%s, so --keep cannot tell which missing guards to drop; "
                        "--base <ref> names the branch to compare with" % skipped)
         dropped = [g for g in missing
-                   if missing_why(place.root, base, fork, g, item.get("since"))[0] != "elsewhere"]
+                   if missing_why(place.root, base, fork, g)[0] != "elsewhere"]
         kept = [g for g in item.entries("guards") if g not in dropped]
         guards = kept + [g for g in guards if g not in kept]
     add_history(item, "guards changed %s by %s, were %s: %s" % (
@@ -664,32 +664,41 @@ def changed_paths(place, base):
     return sorted(paths), None, fork, base
 
 
-def was_there(root, commit, guard):
-    """Whether the guard held in that commit, following links as the working tree would."""
-    path, sep, text = guard.partition("::")
+def follow(root, commit, path):
+    """Walks the path through that commit, following links as the working tree would. Returns
+    (path, sha): the path with its links followed, and the blob it ends at, or None when there
+    is none. The parts the commit lacks are left as they are. No path when the walk leads to
+    nothing a commit can be asked about."""
     parts, done, links = os.path.normpath(path).split("/"), "", 0
     while parts:
         current = os.path.join(done, parts.pop(0))
-        if not current or os.path.isabs(current):  # nothing a commit can be asked about
-            return False
+        if not current or os.path.isabs(current) or current.split("/")[0] == "..":
+            return None, None
         entry = git(root, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", current)
         meta, _, name = (entry or b"").split(b"\0")[0].partition(b"\t")
         if name != os.fsencode(current):
-            return False
+            return os.path.join(current, *parts), None
         mode, kind, sha = meta.decode("ascii").split()
         if mode == "120000":
             links += 1
             target = os.fsdecode(git(root, "cat-file", "blob", sha) or b"")
             if links > 40 or not target:
-                return False
+                return None, None
             parts = os.path.normpath(os.path.join(done, target)).split("/") + parts
             done = ""
         elif parts:
             done = current
         else:
-            return kind == "blob" and (
-                not sep or text.encode("utf-8") in (git(root, "cat-file", "blob", sha) or b""))
-    return False
+            return current, sha if kind == "blob" else None
+    return None, None
+
+
+def was_there(root, commit, guard):
+    """Whether the guard held in that commit, following links as the working tree would."""
+    path, sep, text = guard.partition("::")
+    sha = follow(root, commit, path)[1]
+    return sha is not None and (
+        not sep or text.encode("utf-8") in (git(root, "cat-file", "blob", sha) or b""))
 
 
 def branch_had(root, fork, guard):
@@ -703,24 +712,27 @@ def branch_had(root, fork, guard):
     return any(was_there(root, commit, guard) for commit in os.fsdecode(touched or b"").split())
 
 
-def missing_why(root, base, fork, guard, since=""):
+def missing_why(root, base, fork, guard):
     """Why a guard that is not in this checkout is not: "removed" by the branch, "lost" on
     the base branch, with the commit, or "elsewhere": the branch never had it."""
     if not fork or branch_had(root, fork, guard):
         return "removed", None
     # the base branch may have it again, after the fork: then the branch is only behind
-    commit, _, day = ("" if was_there(root, base, guard) else lost_before(root, fork, guard)).partition(" ")
-    # dropped before the item was recorded: a test of that name written since, elsewhere
-    return ("lost", commit) if commit and day >= since else ("elsewhere", None)
+    commit = "" if was_there(root, base, guard) else lost_before(root, fork, guard)
+    return ("lost", commit) if commit else ("elsewhere", None)
 
 
 def lost_before(root, fork, guard):
-    """The last commit before the fork that changed the guard's file or text, short, and
-    its day, when there is one: the guard was on the base branch once."""
+    """The last commit before the fork that changed the guard's file or text, short, when
+    there is one: the guard was on the base branch once."""
     path, sep, text = guard.partition("::")
     pick = ["-S" + text] if sep else []
-    return git_line(root, "--literal-pathspecs", "log", "-1", "--format=%h %cs", "--full-history",
-                    *(pick + [fork, "--", path])) or ""
+    # git log does not follow links, so it is asked about where the path leads at the fork,
+    # and about the path as written, which may have had its own file before it was a link
+    followed = follow(root, fork, path)[0]
+    paths = [path] + ([followed] if followed and followed != path else [])
+    return git_line(root, "--literal-pathspecs", "log", "-1", "--format=%h", "--full-history",
+                    *(pick + [fork, "--"] + paths)) or ""
 
 
 def through_link(root, fork, path):
@@ -802,7 +814,7 @@ def cmd_check(place, args):
                                  "why": "no base" if no_base else why}
                         # lost: removed on the base branch, past the pull request step;
                         # elsewhere: a test that lives in another worktree
-                        state, commit = missing_why(place.root, base, fork, guard, item.get("since"))
+                        state, commit = missing_why(place.root, base, fork, guard)
                         if commit:
                             entry["commit"] = commit
                         report[{"removed": "removed_guards", "lost": "lost_on_base",

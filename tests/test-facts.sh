@@ -909,18 +909,111 @@ run "$r" check --json
 assert_eq "C12.27 a guard the base branch has again is not lost, only not on this branch" \
   "$rc $(jget '(d["lost_on_base"], [g["guard"] for g in d["not_on_branch"]])')" \
   "0 ([], ['tests/guard.sh', 'scripts/se-old::old'])"
-r=$(newrepo c1227d)
+# ---- C19.2 dropped long ago on the base branch, written again only in another worktree
+r=$(newrepo c192)
 git -C "$r" rm -q tests/guard.sh
 GIT_COMMITTER_DATE="2026-01-01T12:00:00+0000" git -C "$r" commit -q -m "an old test, dropped long ago"
-a="$tmpdir/c1227d-a"
+dropped=$(git -C "$r" rev-parse --short HEAD)
+a="$tmpdir/c192-a"
 git -C "$r" worktree add -q "$a" -b a
 mkdir -p "$a/tests"
 printf 'keeps the backup\n' >"$a/tests/guard.sh"
 confirmed "$a" behaviour reborn scripts/se "Guarded by a test of the same name, written later." --guards tests/guard.sh
+run "$a" check
+assert_eq "C19.2 the worktree that has the new test passes" "$rc" 0
 git -C "$r" checkout -q -b unrelated
 run "$r" check --json
-assert_eq "C12.27 a file the base branch dropped before the item was recorded is not a lost guard" \
+assert_eq "C19.2 any other branch fails it as lost on the base branch" \
+  "$rc $(jget '([(g["guard"], g["commit"]) for g in d["lost_on_base"]], d["not_on_branch"])')" \
+  "1 ([('tests/guard.sh', '$dropped')], [])"
+git -C "$r" checkout -q main
+mkdir -p "$r/tests"
+printf 'keeps the backup\n' >"$r/tests/guard.sh"
+git -C "$r" add -A
+git -C "$r" commit -q -m "the base branch has it again"
+git -C "$r" checkout -q unrelated
+run "$r" check --json
+assert_eq "C19.2 once the base branch has it again it is only a note" \
   "$rc $(jget '(d["lost_on_base"], [g["guard"] for g in d["not_on_branch"]])')" "0 ([], ['tests/guard.sh'])"
+
+# ---- C19.1 a removal dated before the item was recorded, merged by fast-forward
+r=$(newrepo c191)
+confirmed "$r" behaviour by-file scripts/se "Kept by a file." --guards tests/guard.sh
+confirmed "$r" behaviour by-text scripts/se "Kept by a text." --guards "scripts/se-old::old"
+git -C "$r" checkout -q -b side
+git -C "$r" rm -q tests/guard.sh
+printf 'new\n' >"$r/scripts/se-old"
+GIT_AUTHOR_DATE="2026-01-01T12:00:00+0000" GIT_COMMITTER_DATE="2026-01-01T12:00:00+0000" \
+  git -C "$r" commit -q -a -m "dropped before the items were recorded"
+lost=$(git -C "$r" rev-parse --short HEAD)
+git -C "$r" checkout -q main
+git -C "$r" merge -q --ff-only side
+run "$r" check
+assert_eq "C19.1 an old-dated removal fails on the base branch" "$rc" 1
+git -C "$r" checkout -q -b later
+printf 'more\n' >>"$r/scripts/se"
+git -C "$r" commit -q -a -m "unrelated work"
+run "$r" check
+assert_eq "C19.1 and on a later branch" "$rc" 1
+assert_contains "C19.1 the commit that removed the file is named" "$out" \
+  "FAIL by-file: guard tests/guard.sh: it was on the base branch and was removed there (commit $lost)"
+assert_contains "C19.1 a text guard the same way" "$out" \
+  "FAIL by-text: guard scripts/se-old::old: it was on the base branch and was removed there (commit $lost)"
+run "$r" check --json
+assert_eq "C19.1 the JSON lists them under lost_on_base" \
+  "$rc $(jget '([(g["id"], g["guard"], g["commit"]) for g in d["lost_on_base"]], d["not_on_branch"])')" \
+  "1 ([('by-file', 'tests/guard.sh', '$lost'), ('by-text', 'scripts/se-old::old', '$lost')], [])"
+
+# ---- C19.3 guard --keep drops what check fails, on the same store
+run "$r" guard by-file --keep --guards scripts/se --why "the test was dropped"
+assert_eq "C19.3 guard --keep drops a guard lost by a commit dated before the item, and says so" \
+  "$rc $out" "0 changed the guards of by-file; dropped tests/guard.sh"
+run "$r" list --json
+assert_eq "C19.3 the dropped guard is gone from the item" \
+  "$(jget '[i["guards"] for i in d["items"] if i["id"] == "by-file"][0]')" "['scripts/se']"
+
+# ---- C19.4 a guard reached through a linked folder, lost on the base branch
+r=$(newrepo c194)
+git -C "$r" rm -q tests/guard.sh
+mkdir -p "$r/real"
+printf 'keeps\n' >"$r/real/t.sh"
+ln -s real "$r/tests"
+git -C "$r" add -A
+git -C "$r" commit -q -m "tests is a link to real"
+confirmed "$r" behaviour by-file scripts/se "Kept by a file." --guards tests/t.sh
+confirmed "$r" behaviour by-text scripts/se "Kept by a text." --guards "tests/t.sh::keeps"
+git -C "$r" rm -q real/t.sh
+git -C "$r" commit -q -m "drop the test"
+lost=$(git -C "$r" rev-parse --short HEAD)
+git -C "$r" checkout -q -b later
+printf 'more\n' >>"$r/scripts/se"
+git -C "$r" commit -q -a -m "unrelated work"
+run "$r" check --json
+assert_eq "C19.4 file and text guard through the link are lost on the base branch, with the commit" \
+  "$rc $(jget '([(g["id"], g["guard"], g["commit"]) for g in d["lost_on_base"]], d["not_on_branch"])')" \
+  "1 ([('by-file', 'tests/t.sh', '$lost'), ('by-text', 'tests/t.sh::keeps', '$lost')], [])"
+r=$(newrepo c194b)
+confirmed "$r" behaviour older scripts/se "Older than the link." --guards tests/guard.sh
+git -C "$r" rm -q tests/guard.sh
+git -C "$r" commit -q -m "drop the test"
+lost=$(git -C "$r" rev-parse --short HEAD)
+mkdir -p "$r/real"
+printf 'x\n' >"$r/real/other"
+ln -s real "$r/tests"
+git -C "$r" add -A
+git -C "$r" commit -q -m "tests becomes a link"
+git -C "$r" checkout -q -b later
+run "$r" check --json
+assert_eq "C19.4 a test dropped before its folder became a link is still lost" \
+  "$rc $(jget '[(g["guard"], g["commit"]) for g in d["lost_on_base"]]')" "1 [('tests/guard.sh', '$lost')]"
+
+# ---- C20.9 a repository named by GIT_DIR, with no .git entry in its work tree
+r=$(newrepo c209)
+mv "$r/.git" "$tmpdir/c209-elsewhere.git"
+(cd "$r" && GIT_DIR="$tmpdir/c209-elsewhere.git" GIT_WORK_TREE="$r" "$facts" add --kind pitfall --id named \
+  --about scripts/se --evidence "owner 2026-01-02" "Found through GIT_DIR.") >"$tmpdir/out" 2>"$tmpdir/err"
+assert_eq "C20.9 add works in a work tree whose git folder GIT_DIR names" "$? $(cat "$tmpdir/err")" "0 "
+assert_eq "C20.9 and the item is stored in that work tree" "$(ls "$r/.se/knowledge")" "named.md"
 
 # ---- C12.32 a relative about or guards path is read from the current folder, as about reads it
 r=$(newrepo c1232)
