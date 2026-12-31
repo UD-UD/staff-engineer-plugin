@@ -3263,9 +3263,10 @@ board_plan_waves() {
 }
 
 # The names of the finished plans filed on the base branch, one per line.
+# <branch>.cases.md is filed beside its plan and is not one.
 board_archived() {
   git -C "$main_checkout" ls-tree --name-only "$baseref" docs/plan/archive/ 2>/dev/null |
-    sed -n 's|^docs/plan/archive/\(.*\)\.md$|\1|p' | grep -vix readme
+    sed -n 's|^docs/plan/archive/\(.*\)\.md$|\1|p' | grep -vix readme | grep -v '\.cases$'
 }
 
 # True when one of them is filed under a name this task's worktree may have had.

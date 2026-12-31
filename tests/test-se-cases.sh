@@ -249,6 +249,11 @@ put docs/plan/gone.md '- [x] done'
 plans=$(cd "$repo" && HOME="$emptyhome" SE_COLOR=never bash "$se" plans 2>&1)
 assert_eq "C6.11 the plan beside it is still listed, alone" \
   "file  docs/plan/gone.md  (its branch is gone)" "$plans"
+put docs/plan/archive/filed.md '- [x] done'
+commit_all
+older=$(cd "$repo" && HOME="$emptyhome" SE_COLOR=never SE_NO_PROMPT=1 bash "$se" board 2>&1 | tail -1 | sed 's/^ *//')
+assert_eq "C21.1 a filed cases file is not counted as an earlier finished plan" \
+  "and 1 earlier finished plan" "$older"
 
 # --- nothing to check -------------------------------------------------------------
 new_repo
