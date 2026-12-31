@@ -182,6 +182,14 @@ await check('C4.6 a working folder or a reading tool outside the copy is rejecte
   tool('Read', { path: '/etc/passwd' }), tool('Read', { path: '~/.ssh/config' }), tool('Read', { path: '../../x' }),
   tool('Read', { path: 'here/../x' }), tool('Read', { path: 'file:///etc/passwd' }), tool('Read', {}), tool('Read', { path: ['a.txt'] }),
 ])
+// Reviewed files can form a git repository of their own, and git run from inside
+// it obeys its settings, which can start a program.
+await check('C4.4 git is rejected from any folder but the top of the copy', 'reject', [
+  sh('git log', 'src'), sh('git diff', `${copy}/src`), sh('cat b.txt; git status', 'src'), sh('git show HEAD', `${alias}/src`),
+])
+await check('C4.4 git passes when the top of the copy is named as the working folder', 'allow', [
+  sh('git log', copy), sh('git log', real), sh('git log', '.'), sh('git log', 'here'), sh('git log', ''),
+])
 await check('C4.6 the full path of the copy passes, in each of its spellings', 'allow', [
   `cat ${copy}/a.txt`, `cat ${real}/a.txt`, `cat ${alias}/a.txt`, `grep --file=${real}/a.txt x`, sh('ls', copy), sh('ls', real), sh('cat ../a.txt', 'src'),
   sh('cat b.txt', `${alias}/src`), tool('Read', { path: `${real}/a.txt` }), tool('Read', { path: `${alias}/a.txt` }),

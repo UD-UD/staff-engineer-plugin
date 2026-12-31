@@ -243,6 +243,9 @@ function judgeCommand(command, from) {
   for (const [first, ...words] of split(command)) {
     const name = first.text
     need(Object.hasOwn(WORDS, name), `the command ${name}`)
+    // Reviewed files can form a git repository of their own, whose settings git
+    // would obey when started from inside it.
+    need(name !== 'git' || from === ROOT, 'git from a folder other than the top of the copy')
     for (const { text, bare } of words) {
       const pattern = /[*?[]/.test(bare)
       need(!(name === 'uniq' && pattern), 'a pattern for uniq')
