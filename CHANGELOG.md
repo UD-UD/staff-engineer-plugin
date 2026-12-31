@@ -17,6 +17,14 @@ release first.
 - The status board's "handed to the cloud" line shows the session's link.
 - A project board card whose branch was handed to the cloud shows the
   session's link, in `se board` and on the board page.
+- When Amp is installed and logged in, `/se:review` gets its first review from
+  Amp, working in a throwaway copy of the repository's tracked files. Without
+  Amp, or when a run fails, the Claude `staff-reviewer` agent reviews. What
+  Amp reads goes to Amp's servers as a private thread and uses Amp credits.
+- `se consult` says whether Amp and Codex are ready, and
+  `scripts/consult review | plan | diagnose` runs one of them in the copy.
+- `SE_CONSULT=off` turns both off, `SE_CODEX=off` still turns Codex off, and
+  `SE_CONSULT_WAIT` (default 900) is the seconds a run may take.
 
 ### Changed
 
@@ -34,6 +42,14 @@ release first.
 - The test suite no longer runs in CI on every push and pull request. It is
   run locally with `bash tests/run.sh`; the workflow stays, started by hand
   only.
+- The `plan` and `debug` skills offer Amp where they offered Codex, and the
+  `pr` skill offers only the sin check. Codex runs only when you ask for it by
+  name, in a throwaway copy instead of the live folder.
+
+### Removed
+
+- `se codex`. Use `se consult`, or `se consult codex` to ask about Codex
+  alone.
 
 ### Fixed
 

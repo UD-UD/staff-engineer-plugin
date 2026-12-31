@@ -31,7 +31,7 @@ merged PR, and nothing (not even the AI's own habits) can shortcut it.
 |---|---|
 | **Principles** | 10 rules injected into context at every session start, resume, and compaction: think before coding, simplicity first, surgical changes, goal-driven execution (every stage boundary waits for your approval), SOLID by default, tests are the holy grail, no agent authorship in commits, project organization, respected code, quiet execution |
 | **Skills** | The workflow verbs, invoked as `/se:<name>` or auto-triggered when the moment matches |
-| **Agents** | Parallel **Sonnet builders** implement independent plan steps; a read-only **staff-reviewer** hunts verified bugs with no memory of writing the code; a read-only **inquisitor** assumes a plan or change is broken and tries to prove how; a plain-English **explainer** publishes plans and reviews as readable artifact pages; a read-only **peer** on Fable rules on a pull request that removes the test guarding a recorded behaviour |
+| **Agents** | Parallel **Sonnet builders** implement independent plan steps; a read-only **staff-reviewer** hunts verified bugs with no memory of writing the code (when Amp is ready, Amp gives the first review instead); a read-only **inquisitor** assumes a plan or change is broken and tries to prove how; a plain-English **explainer** publishes plans and reviews as readable artifact pages; a read-only **peer** on Fable rules on a pull request that removes the test guarding a recorded behaviour |
 | **Hooks** | Shell guardrails on every git command — they cannot be argued with |
 | **CLI** | `se` — the deterministic workflow CLI: the status board plus `env` / `baseline` / `teardown` / `debt` / `cases`, all built from durable on-disk state; zero tokens, correct right after a reboot. Beside it, `facts`: the project's knowledge base, also zero tokens |
 
@@ -198,8 +198,8 @@ gitGraph
    no test. The first time an agent reads or edits a file, a hook shows it
    what is on record for that file. The main session orchestrates: verifies each
    report, ticks the TODO, launches the next wave.
-5. **`/se:review`** — the read-only staff-reviewer examines the diff with
-   fresh eyes; only findings that survive verification get reported — one
+5. **`/se:review`** — Amp examines the diff when it is ready, otherwise the
+   read-only staff-reviewer does, both with fresh eyes; only findings that survive verification get reported — one
    line each (`file:line` — defect — failure scenario — fix), ranked
    blocker / should-fix / consider. It also greps the living docs for
    anything the diff removes or renames, so a README never outlives the
@@ -251,7 +251,7 @@ Three read-only checks sit beside them: `se context` (what every session
 loads at start, against Claude Code's limits — the board shows a one-line
 summary of it), `se plans` (finished plans waiting to be filed, and plan
 drafts waiting to be built), and
-`se codex` (whether the Codex CLI is ready, or switched off).
+`se consult` (whether Amp and Codex are ready, or switched off).
 
 A fourth, `se deliverables`, covers what a plan promises besides code. A
 checklist line that must produce a picture pack, a zip or a document names
@@ -580,7 +580,7 @@ update only when the version changes.
 | `/se:grill` | Interview the user in numbered rounds, each question with a recommended answer, until nothing about the design is left silently assumed; called by `plan` and `setup` |
 | `/se:plan` | Objective, homework, a short grill round, then the plan in chat; written once when the discussion is concluded → `docs/plan/<branch>.md` with wave-grouped TODO and a cases file |
 | `/se:check-sins` | Adversarial pass: the read-only inquisitor assumes a plan or branch change is broken and reports at most 5 cited sins (Mortal / Venial / Unconfessed), what held, and a verdict; offered by `plan` and `pr` |
-| `/se:review` | Verified-findings-only review of the working diff plus a plan-conformance check (delegates to staff-reviewer) |
+| `/se:review` | Verified-findings-only review of the working diff plus a plan-conformance check (Amp when it is ready, else staff-reviewer) |
 | `/se:test` | Testing discipline: regression-test-first, right level, never weaken a test, three named anti-patterns to avoid |
 | `/se:debug` | Six-phase debugging loop: the stored target read first when the complaint is a mismatch, then a deterministic red command, minimise, 3–5 falsifiable hypotheses, one variable at a time, regression test, cleanup |
 | `/se:commit` | Atomic conventional commits; secret/debug-tag scan; no attribution, no bypasses |
@@ -589,25 +589,35 @@ update only when the version changes.
 | `/se:board` | The project board: writes down an idea as an epic, breaks an epic into tasks, does a card's next step on "work on SE-002", and opens or reads the one board when you ask, never by itself |
 | `/se:handoff` | Leaving your desk: writes the plan's Handoff note, asks once, then commits, pushes and starts the cloud session (`se handoff --start`); in the cloud, hands back with `se handoff` |
 | `/se:retro` | User-invoked look-back at the session/branch; classifies each finding as mechanical (a guard rule, `se` verb, or test) or judgement (a principle or skill edit) |
-| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name> [<name> …]` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal of one or several worktrees — no pull needed first, with a checked backup of the files `worktree.json` lists under `backup`); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed and plan drafts waiting to be built; `se deliverables` checks that the files a plan promises are committed; `se decisions` finds past decisions, checks new ones and splits an old single-file log; `se handoff` / `se pickup` push a branch to a cloud session (`--start` starts it) and fast-forward its work back, refusing anything unsafe; `se codex` reports whether the Codex CLI is installed and logged in; `se board` shows cards in six computed columns (`next`, `card`, `rank`, `prefix`), for one project, for all (`--all`), or on one local page (`open`) — all zero LLM tokens |
+| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name> [<name> …]` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal of one or several worktrees — no pull needed first, with a checked backup of the files `worktree.json` lists under `backup`); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed and plan drafts waiting to be built; `se deliverables` checks that the files a plan promises are committed; `se decisions` finds past decisions, checks new ones and splits an old single-file log; `se handoff` / `se pickup` push a branch to a cloud session (`--start` starts it) and fast-forward its work back, refusing anything unsafe; `se consult` reports whether Amp and Codex are ready; `se board` shows cards in six computed columns (`next`, `card`, `rank`, `prefix`), for one project, for all (`--all`), or on one local page (`open`) — all zero LLM tokens |
 | `se cases` *(terminal)* | Is every case in the branch's cases file named on a line the branch added to a test file? Exit 1 lists the ones that are not |
 | `facts` *(terminal)* | The knowledge base: `about` · `list` · `add` · `confirm` · `close` · `reopen` · `guard` · `check` |
 
-**Optional Codex second opinion.** When the Codex CLI is installed and
-logged in (`se codex` says `ready`), `/se:plan`, `/se:pr`, `/se:review` and
-`/se:debug` each offer it in one line — a second model on the plan, on the
-diff (uncommitted work or the current branch against its base), or on a
-debug that has run out of hypotheses (read-only, redacted note). Each offer says Codex can also read any file in the repo. Without
-Codex nothing changes and nothing is said. To turn every offer off, set
-`SE_CODEX` to `off` in your user or project settings:
+**Consulting Amp, an outside reviewer.** When Amp is installed and logged in,
+`/se:review` gets its first review from Amp, asked to use its oracle, and
+`/se:plan` and `/se:debug` offer a second opinion or a diagnosis from it.
+`/se:pr` reviews through `/se:review` and offers only the sin check. Without
+Amp, or when an Amp run fails, the Claude `staff-reviewer` agent reviews. The
+sin check and the `peer` agent stay on Claude. `se consult` says whether Amp
+and Codex are ready.
+
+Amp works in a throwaway copy outside the repository. It holds the tracked
+files, and for uncommitted work or a diagnosis also untracked files that are
+not ignored; a plan or debugging note you consult on is added to it.
+Git-ignored files, `.se/`, `.amp/` and the case lists are left out. What Amp
+reads goes to Amp's servers as a private thread and uses Amp credits. A plugin
+in the copy refuses edits and any command off a short read-only list. No model
+is chosen or reported unless you name one.
+
+Codex runs only when you ask for it by name, in the same kind of copy. The
+settings go in `env` in your user or project settings:
 
 ```json
-{ "env": { "SE_CODEX": "off" } }
+{ "env": { "SE_CONSULT": "off" } }
 ```
 
-`se codex` then answers `codex: off` without looking, and no skill offers
-it. Unset or `ask` is the default; any other value is refused, so a typo
-never re-enables it. The Claude reviewers run either way.
+`SE_CONSULT=off` turns both off; `SE_CODEX=off` turns only Codex off.
+`SE_CONSULT_WAIT` is the number of seconds a run may take, 900 by default.
 
 ## You know it is working when
 
@@ -659,8 +669,10 @@ staff-engineer-plugin/
 ├── .claude-plugin/          # plugin.json + marketplace.json
 ├── PRINCIPLES.md            # always-on principles (SessionStart hook cats this)
 ├── PRINCIPLES-SUBAGENT.md   # digest injected into every delegated agent
-├── scripts/se               # workflow CLI: status · env · baseline · teardown · debt · context · plans · deliverables · cases · decisions · handoff · pickup · codex · board
+├── scripts/se               # workflow CLI: status · env · baseline · teardown · debt · context · plans · deliverables · cases · decisions · handoff · pickup · consult · board
 ├── scripts/facts            # knowledge base CLI: about · list · add · confirm · close · reopen · guard · check · hook
+├── scripts/consult          # runs Amp or Codex in a throwaway copy: review · plan · diagnose
+├── scripts/consult-read-only.js  # the plugin placed in Amp's copy: no edits, read-only commands
 ├── skills/                  # setup · worktree · grill · plan · check-sins · review · test · debug · commit · pr · status · board · handoff · retro
 ├── board/                   # the one local board page: server.py (standard-library Python) · index.html · app.js · style.css
 ├── agents/                  # builder (sonnet) · staff-reviewer · inquisitor · explainer (sonnet) · peer (fable)
