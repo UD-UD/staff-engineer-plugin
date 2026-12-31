@@ -6,6 +6,8 @@ release first.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-31
+
 ### Added
 
 - `se handoff --start` pushes and then starts the cloud session itself,

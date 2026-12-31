@@ -55,9 +55,9 @@ readme_text=$(flat < "$readme")
 consult=$(awk '/^\*\*Consulting Amp/ { on = 1 } /^## / { on = 0 } on' "$readme" | flat)
 page_text=$(flat < "$page")
 help=$("$se" help | flat)
-unreleased=$(awk '/^## \[/ { on = index($0, "## [Unreleased]") == 1 } on' "$changelog")
-removed=$(printf '%s\n' "$unreleased" | awk '/^### / { on = ($0 == "### Removed") } on' | flat)
-not_removed=$(printf '%s\n' "$unreleased" | awk '/^### / { off = ($0 == "### Removed") } !off' | flat)
+release=$(awk '/^## \[/ { on = index($0, "## [0.8.0]") == 1 } on' "$changelog")
+removed=$(printf '%s\n' "$release" | awk '/^### / { on = ($0 == "### Removed") } on' | flat)
+not_removed=$(printf '%s\n' "$release" | awk '/^### / { off = ($0 == "### Removed") } !off' | flat)
 
 # --- C7.1 -------------------------------------------------------------------
 
