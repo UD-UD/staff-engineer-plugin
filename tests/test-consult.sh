@@ -395,8 +395,8 @@ has "C3.11 --model passes exactly the name given" "$(arglist env)" " --model som
 
 # ---- only the repository's own path is taken out, never a longer name that starts like it
 names_in="a $REPO-legacy/server.js b ${REPO}_old c ${REPO}2 d $REPO.bak e ${REPO}é f $REPO@2/x g $REPO--old h"
-root_in="at $REPO: (in $REPO) then $REPO/src/a.py and $REPO. A “${REPO}” or ${REPO}—fails, ${REPO}… _${REPO}_ ${REPO}- also $REPO"
-root_out="at .: (in .) then src/a.py and .. A “.” or .—fails, .… _._ .- also ."
+root_in="at $REPO: (in $REPO) then $REPO/src/a.py and $REPO. A “${REPO}” or ${REPO}—fails, ${REPO}… ${REPO}...done _${REPO}_ ${REPO}- also $REPO"
+root_out="at .: (in .) then src/a.py and .. A “.” or .—fails, .… ....done _._ .- also ."
 printf '%s\n%s\n' "$names_in" "$root_in" >"$T/names.txt"
 c sib diagnose "$T/names.txt" -o "$T/out/sib.md"
 eq "C3.7 a sibling folder's path arrives whole in CONSULT-INPUT.md, the root in no form" \

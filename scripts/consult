@@ -226,7 +226,7 @@ def unname(roots, text):
     a "\\n" from a log can touch it, and letting the path through is the worse mistake."""
     for root in sorted(roots, key=len, reverse=True):
         text = text.replace(root + "/", "")
-        text = re.sub(re.escape(root) + r"(?![-.@+~_]*[^\W_])", ".", text)
+        text = re.sub(re.escape(root) + r"(?!(?!\.\.)[-.@+~_]*[^\W_])", ".", text)
     return text
 
 
