@@ -113,8 +113,18 @@ First draft, evolving fast. Honest edges:
   a backstop against a reviewer reading too much, not a wall: a line built
   to get round it can (`X=$(a; b) facts list`). A
   reviewer of se itself cannot run `facts` by hand; it runs the tests.
-- The Codex second opinion is not kept from either: Codex reads the whole
-  repository, the case lists and the knowledge folder included.
+- That hook does not reach Amp or Codex. They work in a throwaway copy that
+  leaves out `.se/`, `.amp/` and the case lists.
+- Amp's read-only plugin is a filter and not a wall. It refuses edits and any
+  command it does not recognise, but the run still has your account and your
+  network. Codex has no such plugin: its read-only sandbox stops writes, not
+  reads, so it can read files outside the copy.
+- Each run of Amp leaves a private thread in your Amp account holding what Amp
+  read, and uses Amp credits. A Codex run sends what it reads to OpenAI.
+- Amp's output shape is not a promised interface. When a new Amp changes it,
+  the run fails and Claude reviews instead.
+- Amp cannot run the tests or any of the project's code, so what it reports
+  comes from reading.
 - `se cases` never counts a file under `docs/` or in a build service's own
   folder (`.github/`, `.gitlab/`, `.circleci/`, `.buildkite/`). Otherwise it
   takes a test file to be one with `test` or `spec` in its path

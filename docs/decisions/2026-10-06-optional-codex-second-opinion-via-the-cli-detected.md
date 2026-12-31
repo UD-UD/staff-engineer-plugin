@@ -1,4 +1,5 @@
 ## 2026-10-06 — Optional Codex second opinion via the CLI, detected by `se codex`
+**Replaced by:** 2026-12-31-consult-an-outside-reviewer-amp-by-default.md
 
 **Decided.** When the Codex CLI is installed and logged in (`se codex`:
 `command -v codex`, then `codex login status`), `plan`, `pr`, `review` and

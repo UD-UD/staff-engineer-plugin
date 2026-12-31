@@ -1,0 +1,692 @@
+#!/usr/bin/env python3
+"""consult: have an outside reviewer (Amp, or Codex by name) look at a throwaway copy."""
+import json
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+NAMES = {"amp": "Amp", "codex": "Codex"}
+TITLES = {"review": "code review", "plan": "plan review", "diagnose": "diagnosis"}
+PLUGIN = "consult-read-only"
+INPUT = "CONSULT-INPUT.md"
+SCOPE = "git diff consult-base consult-change -- . ':(exclude)*.cases.md'"
+READ_ONLY = ("This copy is read-only: commands that write or run code are refused, "
+             "so tests cannot be run.")
+DEFAULT_WAIT = 900
+HELPER_WAIT = 60  # for the ready check and the plugin list, which make no model calls
+GRACE = 3         # seconds between asking a process group to stop and forcing it
+
+USAGE = """usage: consult <kind> ...
+  consult review   [--base <ref>] [--head <ref> | --uncommitted] [--asked "<one line>"]
+  consult plan     <snapshot file>
+  consult diagnose <input file>
+  common: [--with amp|codex] [--model <name>] [-o <answer file>]
+Exit 0: the answer's path is the last line. Exit 1: the consult failed. Exit 2: wrong usage."""
+# For git run by the engine, and by us in the copy. The owner's settings can start programs
+# (external diff, textconv, pager), and tracked files can form a bare repository whose own
+# config does: none of that may run because somebody looked at a diff.
+QUIET_GIT = {
+    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0",
+    "GIT_PAGER": "cat", "PAGER": "cat", "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "2",
+    "GIT_CONFIG_KEY_0": "safe.bareRepository", "GIT_CONFIG_VALUE_0": "explicit",
+    "GIT_CONFIG_KEY_1": "core.fsmonitor", "GIT_CONFIG_VALUE_1": "false",
+}
+# settings that make another program run from a search or a shell
+DROPPED = ("OLDPWD", "RIPGREP_CONFIG_PATH", "GREP_OPTIONS", "LESSOPEN", "BASH_ENV", "ENV")
+
+
+class Stop(Exception):
+    """The run failed: one line on stderr, exit 1."""
+
+
+class Usage(Exception):
+    pass
+
+
+class TimeUp(Exception):
+    pass
+
+
+# ---- processes
+
+# a signal is only noted: raising from the handler could lose a child or half a clean-up
+STOPPED = []
+
+
+def check_stopped():
+    if STOPPED:
+        raise Stop("stopped by a signal")
+
+
+def end_group(proc):
+    """Stop everything in the process's group: ask first, then force."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+            until = time.monotonic() + GRACE
+            while time.monotonic() < until:
+                proc.poll()
+                os.killpg(proc.pid, 0)
+                time.sleep(0.02)
+        except OSError:  # nobody is left
+            break
+    proc.wait()
+
+
+def run(argv, cwd=None, env=None, data=None, limit=None, sweep=False):
+    """(exit code, stdout, stderr). Output goes to files, so a full pipe cannot block."""
+    check_stopped()
+    with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as out, \
+            tempfile.TemporaryFile() as err:
+        given.write(data or b"")
+        given.seek(0)
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, start_new_session=True, stdout=out,
+                                stderr=err, stdin=subprocess.DEVNULL if data is None else given)
+        until = limit and time.monotonic() + limit
+        try:
+            while proc.poll() is None:
+                check_stopped()
+                if until and time.monotonic() >= until:
+                    raise TimeUp()
+                try:
+                    proc.wait(0.05)
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            if sweep or proc.returncode is None:
+                end_group(proc)
+        check_stopped()
+        out.seek(0)
+        err.seek(0)
+        return proc.returncode, out.read(), err.read()
+
+
+# ---- the real repository, which is only read
+
+def inside(path, roots):
+    return any(path == r or path.startswith(r.rstrip("/") + "/") for r in roots)
+
+
+class Repo:
+    def __init__(self):
+        self.env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+        found = self.line("rev-parse", "--path-format=absolute", "--show-toplevel",
+                          "--git-common-dir")
+        if not found:
+            raise Stop("not inside a git repository")
+        self.root, common = found.split("\n")
+        self.paths = {self.root}
+        if os.path.basename(common) == ".git":  # the main checkout of a linked worktree
+            self.paths.add(os.path.dirname(common))
+        here, pwd = os.path.realpath("."), os.environ.get("PWD", "")
+        if pwd and os.path.realpath(pwd) == here:  # reached through a link: that spelling too
+            below = os.path.relpath(here, os.path.realpath(self.root))
+            if below == ".":
+                self.paths.add(pwd)
+            elif pwd.endswith("/" + below):
+                self.paths.add(pwd[:-len(below) - 1])
+        self.paths |= {os.path.realpath(p) for p in self.paths}
+
+    def git(self, *args, data=None):
+        """stdout, or None when git says no."""
+        argv = ["git"] + (["-C", self.root] if hasattr(self, "root") else []) + list(args)
+        code, out, _ = run(argv, env=self.env, data=data)
+        return out if code == 0 else None
+
+    def line(self, *args):
+        out = self.git(*args)
+        return None if out is None else os.fsdecode(out).rstrip("\n")
+
+    def need(self, *args, data=None):
+        out = self.git(*args, data=data)
+        if out is None:
+            raise Stop("git %s failed in this repository" % args[0])
+        return out
+
+    def commit(self, ref):
+        return self.line("rev-parse", "--verify", "-q", "--end-of-options", ref + "^{commit}")
+
+    def tree(self, commit):
+        """{path: (mode, content)} of a commit, without submodules. Blobs as stored: no
+        attribute or filter has a say."""
+        # se-debt: whole trees are held in memory, stream them when a repository with more
+        # than about a gigabyte of tracked files needs a review
+        rows = []
+        for record in self.need("ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0"):
+            if record:
+                meta, path = record.split(b"\t", 1)
+                mode, kind, sha = meta.split()
+                if kind == b"blob":
+                    rows.append((os.fsdecode(path), mode.decode(), sha))
+        blobs = self.need("cat-file", "--batch", data=b"".join(r[2] + b"\n" for r in rows))
+        files, at = {}, 0
+        for path, mode, _ in rows:
+            end = blobs.index(b"\n", at)
+            size = int(blobs[at:end].split()[2])
+            files[path] = (mode, blobs[end + 1:end + 1 + size])
+            at = end + size + 2
+        return files
+
+    def status(self):
+        """[(XY, path)] of what differs from HEAD."""
+        out = self.need("status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
+        return [(os.fsdecode(e[:2]), os.fsdecode(e[3:])) for e in out.split(b"\0") if e]
+
+    def working_tree(self, head):
+        """HEAD with what git reports as changed read from disk, so that line-ending
+        settings do not make every other file look edited."""
+        files = self.tree(head)
+        index = set()
+        for record in self.need("ls-files", "-z", "-s").split(b"\0"):
+            if record and not record.startswith(b"160000"):
+                index.add(os.fsdecode(record.split(b"\t", 1)[1]))
+        for code, path in self.status():
+            check_stopped()
+            if code == "??" and (path.endswith("/") or path.startswith("scratchpad/")):
+                continue
+            # a file taken out of the index but kept on disk is listed as untracked too,
+            # unless it is ignored, and then it stays out
+            entry = self.on_disk(path) if code == "??" or path in index else None
+            if entry:
+                files[path] = entry
+            elif code != "??":
+                files.pop(path, None)
+        return files
+
+    def on_disk(self, path):
+        full = os.path.join(self.root, path)
+        folder = os.path.dirname(full)
+        if os.path.realpath(folder) != os.path.join(os.path.realpath(self.root),
+                                                    os.path.dirname(path)).rstrip("/"):
+            return None  # a folder that became a link would be read from somewhere else
+        try:
+            info = os.lstat(full)
+            if stat.S_ISLNK(info.st_mode):
+                return "120000", os.fsencode(os.readlink(full))
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            with open(full, "rb") as f:
+                return ("100755" if info.st_mode & 0o100 else "100644"), f.read()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+
+
+# ---- what goes into the copy
+
+def unname(roots, text):
+    """text without the real repository's path, leaving longer names that start like it
+    (/x/app-legacy for /x/app). What stands before the path does not matter: an escape code or
+    a "\\n" from a log can touch it, and letting the path through is the worse mistake."""
+    for root in sorted(roots, key=len, reverse=True):
+        text = text.replace(root + "/", "")
+        text = re.sub(re.escape(root) + r"(?!(?!\.\.)[-.@+~_]*[^\W_])", ".", text)
+    return text
+
+
+def left_out(path):
+    parts = path.lower().split("/")  # lower: the disk may not tell .SE from .se
+    if ".se" in parts or ".amp" in parts:
+        return True
+    return parts[-1].endswith(".cases.md") and \
+        any(parts[i:i + 2] == ["docs", "plan"] for i in range(len(parts) - 2))
+
+
+def resolve(links, at, target, followed):
+    """Where a link's target really leads from folder `at` (a real place, no links in it), or
+    None when it leaves the repository or never ends. `followed` counts links, as the system
+    does, so a loop or a fan of links stops."""
+    followed.append(target)
+    if target.startswith("/") or len(followed) > 40:
+        return None
+    at = list(at)
+    for part in target.split("/"):
+        if part == "..":
+            if not at:
+                return None
+            at.pop()
+        elif part not in ("", "."):
+            at.append(part)
+            via = links.get("/".join(at).lower())  # a Mac ignores upper and lower case
+            if via is not None:
+                at = resolve(links, at[:-1], via, followed)
+                if at is None:
+                    return None
+    return at
+
+
+def kept(files):
+    links = {p.lower(): os.fsdecode(c) for p, (m, c) in files.items() if m == "120000"}
+    return {p: (m, c) for p, (m, c) in files.items()
+            if not left_out(p) and not (m == "120000" and resolve(
+                links, p.split("/")[:-1], os.fsdecode(c), []) is None)}
+
+
+def base_commit(repo, given):
+    if given:
+        remote = None if given == "HEAD" else repo.commit("refs/remotes/origin/" + given)
+        found = remote or repo.commit(given)
+        if not found:
+            raise Stop("the base was not found: " + given)
+        return found
+    ref = repo.line("symbolic-ref", "-q", "refs/remotes/origin/HEAD")
+    if not ref:
+        ref = "refs/remotes/origin/main"
+        if not repo.commit(ref):
+            ref = "refs/heads/main"
+    found = repo.commit(ref)
+    if not found:
+        raise Stop("the base was not found: " + ref)
+    return found
+
+
+def branch_name(repo, ref):
+    if ref is None:
+        full = repo.line("symbolic-ref", "-q", "HEAD")
+    else:
+        full = None if ref.startswith("-") else repo.line("rev-parse", "--symbolic-full-name", ref)
+    found = re.match(r"refs/(?:heads|remotes/[^/]+)/(.+)$", full or "")
+    return found.group(1) if found else "detached"
+
+
+def commits(repo, args):
+    """(branch, [(message, files)]) for the copy."""
+    head = repo.commit("HEAD")
+    if not head:
+        raise Stop("there is no commit yet")
+    if args.kind == "plan":
+        return branch_name(repo, None), [("consult", kept(repo.tree(head)))]
+    if args.kind == "diagnose":
+        return branch_name(repo, None), [("consult", kept(repo.working_tree(head)))]
+    if args.uncommitted:
+        branch = branch_name(repo, None)
+        first, second = kept(repo.tree(head)), kept(repo.working_tree(head))
+    else:
+        branch = branch_name(repo, args.head)
+        if args.head:
+            head = repo.commit(args.head)
+            if not head:
+                raise Stop("the head is not a commit: " + args.head)
+        base = base_commit(repo, args.base)
+        merge = repo.line("merge-base", base, head)
+        if not merge:
+            raise Stop("the base and the head have no common ancestor")
+        first, second = kept(repo.tree(merge)), kept(repo.tree(head))
+    if first == second:
+        raise Stop("there is no difference to review")
+    if not args.uncommitted and any(
+            not (code == "??" and path.startswith("scratchpad/")) and not left_out(path)
+            for code, path in repo.status()):
+        print("consult: uncommitted edits are left out of this review", flush=True)
+    return branch, [("consult-base", first), ("consult-change", second)]
+
+
+# ---- the copy
+
+class Copy:
+    def __init__(self, work):
+        self.path = os.path.join(work, "copy")
+        empty = os.path.join(work, "empty")
+        os.mkdir(empty)
+        os.mkdir(self.path)
+        # nothing of the owner's git settings, hooks, template or ignore list
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.env.update(QUIET_GIT, HOME=empty, XDG_CONFIG_HOME=empty)
+        self.git("init", "-q", "--template=" + empty, self.path, bare=True)
+
+    def git(self, *args, data=None, bare=False):
+        where = [] if bare else ["--git-dir", os.path.join(self.path, ".git"),
+                                 "--work-tree", self.path]
+        code, out, _ = run(["git"] + where + list(args), cwd=self.path, env=self.env, data=data)
+        if code != 0:
+            raise Stop("git %s failed in the copy" % args[0])
+        return out
+
+    def write(self, name, content):
+        full = os.path.join(self.path, name)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "wb") as f:
+            f.write(content)
+
+    def fill(self, branch, wanted):
+        for key, value in (("core.autocrlf", "false"), ("core.hooksPath", os.devnull),
+                           ("core.warnAmbiguousRefs", "false"), ("commit.gpgSign", "false")):
+            self.git("config", key, value)
+        self.write(".git/info/exclude", b".amp/\n")
+        # stronger than any .gitattributes in the tree: files stay byte for byte
+        self.write(".git/info/attributes", b"* -text -ident -filter !eol !working-tree-encoding\n")
+        self.git("symbolic-ref", "HEAD", "refs/heads/" + branch)
+        stream = []
+        ref = os.fsencode("refs/heads/" + branch)
+        for number, (message, files) in enumerate(wanted, 1):
+            stream.append(b"commit %s\nmark :%d\ncommitter consult <consult@localhost> %d +0000\n"
+                          b"data %d\n%s\ndeleteall\n"
+                          % (ref, number, int(time.time()), len(message), message.encode()))
+            for path, (mode, content) in sorted(files.items()):
+                check_stopped()
+                quoted = os.fsencode(path).replace(b"\\", b"\\\\").replace(b'"', b'\\"') \
+                    .replace(b"\n", b"\\n")
+                stream.append(b'M %s inline "%s"\ndata %d\n%s\n'
+                              % (mode.encode(), quoted, len(content), content))
+        if len(wanted) == 2:
+            for number, (message, _) in enumerate(wanted, 1):
+                stream.append(b"reset refs/tags/%s\nfrom :%d\n\n" % (message.encode(), number))
+        self.git("fast-import", "--quiet", data=b"".join(stream))
+        self.git("read-tree", "--reset", "-u", "HEAD")
+        self.check_links()
+
+    def check_links(self):
+        """Ask the disk itself where every link of the checked-out copy leads."""
+        top = os.path.realpath(self.path)
+        for at, folders, files in os.walk(self.path):  # does not go through links
+            folders.sort()
+            for name in sorted(folders + files):
+                full = os.path.join(at, name)
+                if os.path.islink(full) and not inside(os.path.realpath(full), [top]):
+                    raise Stop("a link in the copy leads outside it: " +
+                               os.path.relpath(full, self.path))
+
+    def state(self):
+        """What must be the same before and after the engine's run."""
+        try:
+            with open(os.path.join(self.path, ".amp", "plugins", PLUGIN + ".js"), "rb") as f:
+                plugin = f.read()
+        except OSError:
+            plugin = None
+        return (self.git("rev-parse", "HEAD"), self.git("symbolic-ref", "-q", "HEAD"),
+                self.git("for-each-ref"), plugin,
+                self.git("status", "--porcelain", "--ignored", "--untracked-files=all",
+                         "--", ".", ":(exclude).amp"))
+
+
+def remove(folder):
+    for at, folders, _ in os.walk(folder):
+        for name in folders:  # a read-only folder would keep its files from being deleted
+            full = os.path.join(at, name)
+            if not os.path.islink(full):
+                try:
+                    os.chmod(full, 0o700)
+                except OSError:
+                    pass
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+# ---- the engines
+
+def engine_env(repo, copy):
+    env = {}
+    for name, value in os.environ.items():
+        if name.startswith(("GIT_", "CLAUDE_", "SE_")) or name in DROPPED:
+            continue
+        if name not in ("PATH", "HOME") and any(p in value for p in repo.paths):
+            continue
+        env[name] = value
+    # relative entries would now point into the copy, and run the project's own files
+    env["PATH"] = os.pathsep.join(
+        p for p in env.get("PATH", os.defpath).split(os.pathsep)
+        if os.path.isabs(p) and not inside(os.path.realpath(p), repo.paths))
+    env.update(QUIET_GIT, PWD=copy)
+    return env
+
+
+def prompt_for(args):
+    if args.kind == "review":
+        with open(os.path.join(HERE, "..", "agents", "staff-reviewer.md"), encoding="utf-8") as f:
+            body = re.sub(r"\A---\n.*?\n---\n", "", f.read(), flags=re.S).strip()
+        lines = [body, "", "## This review", "", "Scope: " + SCOPE,
+                 "consult-base and consult-change are commits in this repository; "
+                 "HEAD is consult-change."]
+        if args.asked:
+            lines.append("What was asked for: " + args.asked)
+        lines.append(READ_ONLY)
+        if args.engine == "amp":
+            lines.append("Ask the oracle to review the change and use its answer. End with one "
+                         "line saying whether the oracle was consulted.")
+    else:
+        lines = [{"plan": "Give the strongest reasons the plan in CONSULT-INPUT.md is wrong. For "
+                          "each, cite its lines or file:line in this repository.",
+                  "diagnose": "Find the likeliest cause of the problem in CONSULT-INPUT.md and "
+                              "give the evidence for it. Make no edits."}[args.kind], READ_ONLY]
+        if args.engine == "amp":
+            lines.append("Ask the oracle as well and use its answer.")
+    return "\n".join(lines) + "\n"
+
+
+def start(name, argv, limit, **kwargs):
+    try:
+        return run(argv, limit=limit, sweep=True, **kwargs)
+    except TimeUp:
+        raise Stop("%s did not finish within %d seconds" % (name, limit))
+    except OSError:
+        raise Stop("%s could not be started" % name)
+
+
+def exited(name, code):
+    if code != 0:
+        raise Stop("%s stopped with %s %d" %
+                   (name, "exit code" if code > 0 else "signal", abs(code)))
+
+
+def amp_answer(out):
+    """The text of the last result record. The stream names the model: none of it is repeated."""
+    result = None
+    for line in out.split(b"\n"):
+        if line.strip():
+            try:
+                record = json.loads(line.decode("utf-8", "replace"))
+                kind = record.get("type")
+            except (ValueError, AttributeError, RecursionError):
+                raise Stop("Amp's output could not be read")
+            if kind == "result":
+                result = record
+    if result is None:
+        raise Stop("Amp gave no final answer")
+    if result.get("is_error") or result.get("subtype") != "success":
+        raise Stop("Amp reported an error")
+    text = result.get("result")
+    if not isinstance(text, str) or not text.strip():
+        raise Stop("Amp gave no final answer")
+    return text
+
+
+def consult(args, repo, work, wait):
+    """The answer, with the copy's own path taken out."""
+    copy = Copy(work)
+    branch, wanted = commits(repo, args)
+    if args.input is not None:
+        files = wanted[0][1]
+        for path in [p for p in files if p.lower().split("/")[0] == INPUT.lower()]:
+            del files[path]
+        files[INPUT] = ("100644", os.fsencode(
+            unname(repo.paths, os.fsdecode(args.input))))
+    copy.fill(branch, wanted)
+    name, env = NAMES[args.engine], engine_env(repo, copy.path)
+    model = [] if args.model is None else [args.model]
+
+    if args.engine == "amp":
+        with open(os.path.join(HERE, PLUGIN + ".js"), "rb") as f:
+            copy.write(".amp/plugins/%s.js" % PLUGIN, f.read())
+        try:
+            code, out, _ = run(["amp", "plugins", "list"], cwd=copy.path, env=env,
+                               limit=HELPER_WAIT, sweep=True)
+        except (TimeUp, OSError):
+            code, out = 1, b""
+        listed = re.sub(r"\x1b\[[0-9;]*m", "", out.decode("utf-8", "replace")).splitlines()
+        if code != 0 or not any(PLUGIN in line and re.search(r"(?<!not )\bactive\b", line)
+                                for line in listed):
+            raise Stop("the read-only plugin is not active")
+        argv = ["amp", "-x", "--stream-json", "--visibility", "private", "--no-ide",
+                "--no-notifications", "--no-color", "--title", TITLES[args.kind]]
+        argv += ["--model"] + model if model else []
+        data = prompt_for(args).encode("utf-8", "surrogateescape")
+    else:
+        answer = os.path.join(work, "answer")
+        model = ["-m"] + model if model else []
+        if args.kind == "review":  # codex takes no prompt of ours together with --base
+            argv = ["codex", "exec", "review", "-c", 'sandbox_mode="read-only"', "--base",
+                    "consult-base"] + model + ["-o", answer]
+            data = None
+        else:
+            argv = ["codex", "exec", "-s", "read-only"] + model + ["-o", answer, "-"]
+            data = prompt_for(args).encode("utf-8", "surrogateescape")
+
+    before = copy.state()
+    code, out, _ = start(name, argv, wait, cwd=copy.path, env=env, data=data)
+    exited(name, code)
+    if args.engine == "amp":
+        text = amp_answer(out)
+    else:
+        try:
+            with open(answer, "rb") as f:
+                text = f.read().decode("utf-8", "replace")
+        except OSError:
+            text = ""
+        if not text.strip():
+            raise Stop("Codex gave no final answer")
+    try:
+        after = copy.state()
+    except Stop:
+        check_stopped()
+        after = None
+    if after != before:
+        raise Stop("%s changed the copy it was reviewing" % name)
+    # longest first: /private/var/... holds /var/...
+    for spelling in sorted({copy.path, os.path.realpath(copy.path)}, key=len, reverse=True):
+        text = text.replace(spelling + "/", "")
+    return text
+
+
+# ---- the command line
+
+class Args:
+    kind = base = head = asked = model = output = input = None
+    engine = "amp"
+    uncommitted = False
+
+
+def parse(argv):
+    args = Args()
+    if not argv or argv[0] not in TITLES:
+        raise Usage()
+    args.kind, rest, words = argv[0], list(argv[1:]), []
+    flags = {"--with": "engine", "--model": "model", "-o": "output"}
+    if args.kind == "review":
+        flags.update({"--base": "base", "--head": "head", "--asked": "asked"})
+    while rest:
+        word = rest.pop(0)
+        if word in flags:
+            if not rest or not rest[0]:
+                raise Usage()
+            setattr(args, flags[word], rest.pop(0))
+        elif word == "--uncommitted" and args.kind == "review":
+            args.uncommitted = True
+        elif word.startswith("-"):
+            raise Usage()
+        else:
+            words.append(word)
+    if args.engine not in NAMES or len(words) != (0 if args.kind == "review" else 1):
+        raise Usage()
+    if args.uncommitted and (args.base or args.head):
+        raise Usage()
+    if args.asked:
+        args.asked = re.sub(r"[\r\n]+", " ", args.asked)
+    if args.output:
+        args.output = os.path.abspath(args.output)
+        # found now, not after the engine has run and there is an answer to lose
+        folder = os.path.dirname(args.output)
+        if os.path.isdir(args.output) or not os.path.isdir(folder) or \
+                not os.access(folder, os.W_OK):
+            raise Usage("the answer cannot be written to " + args.output)
+    if words:
+        try:
+            with open(words[0], "rb") as f:
+                args.input = f.read()
+        except OSError:
+            raise Usage()
+        if not args.input.strip() or \
+                (args.output and os.path.realpath(args.output) == os.path.realpath(words[0])):
+            raise Usage()
+    return args
+
+
+def save(args, root, text):
+    data = text.encode("utf-8", "replace")
+    if args.output:
+        handle, part = tempfile.mkstemp(dir=os.path.dirname(args.output), prefix=".consult-")
+        try:
+            with os.fdopen(handle, "wb") as f:
+                f.write(data)
+            check_stopped()
+            os.replace(part, args.output)
+        finally:
+            if os.path.lexists(part):
+                os.unlink(part)
+        return args.output
+    folder = os.path.join(root, "scratchpad")
+    os.makedirs(folder, exist_ok=True)
+    stem = "consult-%s-%s" % (args.kind, time.strftime("%Y-%m-%d-%H%M%S"))
+    number = 1
+    while True:
+        path = os.path.join(folder, stem + ("-%d" % number if number > 1 else "") + ".md")
+        try:
+            with open(path, "xb") as f:  # two runs at once never share a name
+                f.write(data)
+            return path
+        except FileExistsError:
+            number += 1
+
+
+def main(argv):
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda number, _: STOPPED.append(number))
+    if argv in (["-h"], ["--help"]):
+        print(USAGE)
+        return 0
+    work = None
+    try:
+        args = parse(argv)
+        if args.output and os.path.lexists(args.output):
+            os.unlink(args.output)
+        repo = Repo()
+        try:
+            code, out, _ = run([os.path.join(HERE, "se"), "consult", args.engine],
+                               limit=HELPER_WAIT)
+        except (TimeUp, OSError):
+            code, out = 1, b""
+        if code != 0:
+            raise Stop(out.decode("utf-8", "replace").strip() or
+                       "%s is not ready" % NAMES[args.engine])
+        asked = os.environ.get("SE_CONSULT_WAIT", "")
+        wait = DEFAULT_WAIT
+        if re.fullmatch(r"[0-9]+", asked) and int(asked) > 0:
+            wait = min(int(asked), 10 ** 9)
+        if args.asked:
+            args.asked = unname(repo.paths, args.asked)
+        work = tempfile.mkdtemp(prefix="consult-")
+        if inside(os.path.realpath(work), repo.paths):
+            raise Stop("the temporary folder is inside the repository")
+        text = consult(args, repo, work, wait)
+        check_stopped()
+        print(save(args, repo.root, text))
+        return 0
+    except Usage as problem:
+        if str(problem):
+            print("consult: %s" % problem, file=sys.stderr)
+        print(USAGE, file=sys.stderr)
+        return 2
+    except Exception as problem:  # whatever goes wrong is one line, never a traceback
+        print("consult: failed: %s" % problem, file=sys.stderr)
+        return 1
+    finally:
+        if work:
+            remove(work)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

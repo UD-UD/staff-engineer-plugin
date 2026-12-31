@@ -5,7 +5,7 @@
 # ~/.claude/projects session transcripts), so it is correct after a reboot.
 # Live claude processes are an optional overlay, never the source of truth.
 #
-# usage: se [status|env|baseline|teardown <name> [<name> …]|debt|deliverables|cases|decisions|context|plans|handoff|pickup|codex|board|help]
+# usage: se [status|env|baseline|teardown <name> [<name> …]|debt|deliverables|cases|decisions|context|plans|handoff|pickup|consult|board|help]
 #
 #   SE_COLOR=auto|always|never
 #                     color the output; auto (default) colors only when
@@ -124,13 +124,18 @@
 #                     pickup and teardown try a refused SSH connection to
 #                     github.com once more over https (SE_GITHUB_HTTPS names
 #                     another base than https://github.com/).
-#   codex             is the Codex CLI usable? Prints `codex: ready (<version>)`
-#                     and exits 0; `codex: not installed` or `codex: installed
-#                     but not logged in — run codex login` and exits 1. Needs
-#                     no git repo; never prints the login status output.
-#                     SE_CODEX=off (in settings `env`) prints `codex: off` and
-#                     exits 1 without looking, so no skill offers Codex;
-#                     unset or `ask` is the default; anything else exits 1.
+#   consult [amp|codex]
+#                     can an outside reviewer be used? One line for amp, then
+#                     one for codex: `<engine>: ready (<version>)`, `not
+#                     installed`, `installed but not logged in — run <engine>
+#                     login` or `installed but not answering` (no answer within
+#                     ten seconds; amp also when offline). Exits 0 when amp, the
+#                     default, is ready; `se consult codex` when codex is.
+#                     Needs no git repo; never prints what a login check says.
+#                     SE_CONSULT=off (in settings `env`) prints `consult: off
+#                     (SE_CONSULT=off)` and exits 1 without looking;
+#                     SE_CODEX=off turns only codex off. For both, unset or
+#                     `ask` is the default.
 #   board [--records]
 #                     project board: the epics in .se/epics/<name>.md (main
 #                     checkout) and the tasks under their `## Tasks`, each in
@@ -186,7 +191,7 @@
 set -u
 
 case "${1:-status}" in
-  status|env|baseline|teardown|debt|deliverables|cases|decisions|context|plans|handoff|pickup|codex|board) ;;
+  status|env|baseline|teardown|debt|deliverables|cases|decisions|context|plans|handoff|pickup|consult|board) ;;
   help|-h|--help)
     # From line 2 to the first line that is not a comment, minus that line —
     # the usage block defines its own end, so editing it never silently
@@ -218,23 +223,109 @@ else
   C_RESET='' C_BOLD='' C_DIM='' C_RED='' C_GREEN='' C_YELLOW='' C_CYAN=''
 fi
 
-cmd_codex() {
-  # One switch for every Codex offer: skills offer only on `codex: ready`.
-  case "${SE_CODEX:-ask}" in
-    ask) ;;
-    off) echo "codex: off (SE_CODEX=off)"; return 1 ;;
-    *) echo "se codex: SE_CODEX must be off or ask (got '${SE_CODEX}')" >&2; return 1 ;;
-  esac
-  if ! command -v codex >/dev/null 2>&1; then
-    echo "codex: not installed"
+engine_version() { # program -> one line
+  local v
+  v=$("$1" --version </dev/null 2>/dev/null)
+  v=${v%%$'\n'*}
+  v=${v#"${v%%[![:space:]]*}"}
+  v=${v%"${v##*[![:space:]]}"}
+  printf '%s' "${v:-version unknown}"
+}
+
+# Prints amp's line; 0 only when ready. What amp says about the account is read
+# and dropped, never shown.
+amp_probe() {
+  local out login="amp: installed but not logged in — run amp login"
+  # Asked first: with nothing saved, `amp usage` would start a login.
+  if [ -z "${AMP_API_KEY:-}" ]; then
+    case "$(amp account list </dev/null 2>&1)" in
+      *"No saved accounts."*) echo "$login"; return 1 ;;
+    esac
+  fi
+  if ! out=$(amp usage </dev/null 2>&1); then
+    case "$out" in
+      *"Invalid or missing API key"*|*"amp login"*) echo "$login" ;;
+      *) echo "amp: installed but not answering" ;;
+    esac
     return 1
   fi
-  # Exit status only: the login output may name the account, so it is dropped.
-  if ! codex login status >/dev/null 2>&1; then
+  echo "amp: ready ($(engine_version amp))"
+}
+
+# The same for codex. Exit status only: the login output may name the account.
+codex_probe() {
+  if ! codex login status </dev/null >/dev/null 2>&1; then
     echo "codex: installed but not logged in — run codex login"
     return 1
   fi
-  echo "codex: ready ($(codex --version 2>/dev/null))"
+  echo "codex: ready ($(engine_version codex))"
+}
+
+# The ten-second limit is kept by hand: a Mac has no `timeout`. The check gets
+# its own process group, so whatever it started can be ended with it.
+limited_check() { # program probe
+  if ! command -v "$1" >/dev/null 2>&1; then
+    echo "$1: not installed"
+    return 1
+  fi
+  (
+    set -m
+    "$2" &
+    probe=$!
+    set +m
+    stop_probe() {
+      local i
+      # CONT: a program stopped for reading the terminal cannot act on TERM.
+      kill -TERM -- "-$probe"
+      kill -CONT -- "-$probe"
+      for ((i = 0; i < 10; i++)); do
+        kill -0 -- "-$probe" || return 0
+        sleep 0.1
+      done
+      kill -KILL -- "-$probe"
+    }
+    # Ctrl-C does not reach another process group by itself.
+    trap 'stop_probe; exit 130' INT TERM HUP
+    start=$SECONDS
+    while kill -0 "$probe"; do
+      # SECONDS counts whole seconds: "over 10" is never less than ten.
+      if [ $((SECONDS - start)) -gt 10 ]; then
+        stop_probe
+        echo "$1: installed but not answering"
+        exit 1
+      fi
+      sleep 0.1
+    done
+    wait "$probe"
+  ) 2>/dev/null
+}
+
+consult_codex() {
+  case "${SE_CODEX:-ask}" in
+    ask) ;;
+    off) echo "codex: off (SE_CODEX=off)"; return 1 ;;
+    *) echo "se consult: SE_CODEX must be off or ask (got '${SE_CODEX}')" >&2; return 1 ;;
+  esac
+  limited_check codex codex_probe
+}
+
+# The one ready check: skills offer an outside reviewer only on `ready`.
+cmd_consult() { # [amp|codex]
+  local rc
+  case "$#:${1:-}" in
+    0:|1:amp|1:codex) ;;
+    *) echo "usage: se consult [amp|codex]" >&2; return 2 ;;
+  esac
+  case "${SE_CONSULT:-ask}" in
+    ask) ;;
+    off) echo "consult: off (SE_CONSULT=off)"; return 1 ;;
+    *) echo "se consult: SE_CONSULT must be off or ask (got '${SE_CONSULT}')" >&2; return 1 ;;
+  esac
+  case "${1:-}" in
+    amp) limited_check amp amp_probe ;;
+    codex) consult_codex ;;
+    *) limited_check amp amp_probe; rc=$?; consult_codex; return "$rc" ;;
+  esac
 }
 
 trunc() { # string maxlen
@@ -758,9 +849,10 @@ if [ "${1:-}" = "board" ]; then
   esac
 fi
 
-# codex needs no repo state, so it runs before the git-root lookup below.
-if [ "${1:-}" = "codex" ]; then
-  cmd_codex
+# consult needs no repo state, so it runs before the git-root lookup below.
+if [ "${1:-}" = "consult" ]; then
+  shift
+  cmd_consult "$@"
   exit $?
 fi
 
