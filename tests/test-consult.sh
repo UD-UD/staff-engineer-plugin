@@ -394,9 +394,9 @@ has "C3.7 what was asked does not name the real folder" "$(cat "$T/st/env/prompt
 has "C3.11 --model passes exactly the name given" "$(arglist env)" " --model some-model-1 "
 
 # ---- only the repository's own path is taken out, never a longer name that starts like it
-names_in="a $REPO-legacy/server.js b ${REPO}_old c ${REPO}2 d $REPO.bak e ${REPO}é f"
-root_in="at $REPO: (in $REPO) then $REPO/src/a.py and $REPO. Also $REPO"
-root_out="at .: (in .) then src/a.py and .. Also ."
+names_in="a $REPO-legacy/server.js b ${REPO}_old c ${REPO}2 d $REPO.bak e ${REPO}é f $REPO@2/x g $REPO--old h"
+root_in="at $REPO: (in $REPO) then $REPO/src/a.py and $REPO. A “${REPO}” or ${REPO}—fails, ${REPO}… _${REPO}_ ${REPO}- also $REPO"
+root_out="at .: (in .) then src/a.py and .. A “.” or .—fails, .… _._ .- also ."
 printf '%s\n%s\n' "$names_in" "$root_in" >"$T/names.txt"
 c sib diagnose "$T/names.txt" -o "$T/out/sib.md"
 eq "C3.7 a sibling folder's path arrives whole in CONSULT-INPUT.md, the root in no form" \
@@ -696,15 +696,21 @@ yes_ "C3.19 the file is scratchpad/consult-review-<date and time>.md at the top"
 rm -rf "$W/scratchpad"
 CWD="$W" c d4 plan "$T/snap.md"
 yes_ "C3.19 a missing scratchpad/ is created" test -f "$(answer_file d4)"
-mkdir "$T/out/isdir"
-for bad in "nodir|$T/out/no-such-folder/a.md" "isdir|$T/out/isdir"; do
+mkdir "$T/out/isdir" "$T/out/locked"
+chmod 500 "$T/out/locked"
+for bad in "nodir|$T/out/no-such-folder/a.md" "isdir|$T/out/isdir" "locked|$T/out/locked/a.md"; do
   n="o_${bad%%|*}"
+  if [ "$n" = o_locked ] && [ -w "$T/out/locked" ]; then
+    echo "SKIP - this user can write to a locked folder"
+    continue
+  fi
   # off: a ready check that ran first would exit 1
   c "$n" SE_CONSULT=off review -o "${bad#*|}"
   eq "C3.19 -o ${bad%%|*} is wrong usage, before the ready check" 2 "$(code "$n")"
   c "$n" review -o "${bad#*|}"
   eq "C3.19 -o ${bad%%|*} is wrong usage" 2 "$(code "$n")"
   no_ "C3.19 -o ${bad%%|*} starts no engine" test -f "$T/st/$n/calls"
+  has "C3.19 -o ${bad%%|*} says what is wrong" "$(err "$n")" "consult: the answer cannot be written to ${bad#*|}"
 done
 printf 'OLD\n' >"$T/out/old.md"
 stub old exit1

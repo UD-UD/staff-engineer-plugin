@@ -44,7 +44,8 @@ release first.
   only.
 - The `plan` and `debug` skills offer Amp where they offered Codex, and the
   `pr` skill offers only the sin check. Codex runs only when you ask for it by
-  name, in a throwaway copy instead of the live folder.
+  name, in a throwaway copy instead of the live folder. Its sandbox stops
+  writes, not reads, so it can also read files outside the copy.
 
 ### Removed
 

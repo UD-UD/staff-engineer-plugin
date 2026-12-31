@@ -220,13 +220,15 @@ class Repo:
 
 # ---- what goes into the copy
 
-def unname(roots, data):
-    """data without the real repository's path, leaving longer names that start like it."""
+def unname(roots, text):
+    """text without the real repository's path, leaving longer names that start like it
+    (/x/app-legacy for /x/app). What stands before the path does not matter: an escape code or
+    a "\\n" from a log can touch it, and letting the path through is the worse mistake."""
     for root in sorted(roots, key=len, reverse=True):
-        root = os.fsencode(root)
-        data = data.replace(root + b"/", b"")
-        data = re.sub(re.escape(root) + rb"(?!\.?[A-Za-z0-9_\-\x80-\xff])", b".", data)
-    return data
+        text = text.replace(root + "/", "")
+        text = re.sub(re.escape(root) + r"(?![-.@+~_]*[^\W_])", ".", text)
+    return text
+
 
 def left_out(path):
     parts = path.lower().split("/")  # lower: the disk may not tell .SE from .se
@@ -501,7 +503,8 @@ def consult(args, repo, work, wait):
         files = wanted[0][1]
         for path in [p for p in files if p.lower().split("/")[0] == INPUT.lower()]:
             del files[path]
-        files[INPUT] = ("100644", unname(repo.paths, args.input))
+        files[INPUT] = ("100644", os.fsencode(
+            unname(repo.paths, os.fsdecode(args.input))))
     copy.fill(branch, wanted)
     name, env = NAMES[args.engine], engine_env(repo, copy.path)
     model = [] if args.model is None else [args.model]
@@ -596,8 +599,10 @@ def parse(argv):
     if args.output:
         args.output = os.path.abspath(args.output)
         # found now, not after the engine has run and there is an answer to lose
-        if os.path.isdir(args.output) or not os.path.isdir(os.path.dirname(args.output)):
-            raise Usage()
+        folder = os.path.dirname(args.output)
+        if os.path.isdir(args.output) or not os.path.isdir(folder) or \
+                not os.access(folder, os.W_OK):
+            raise Usage("the answer cannot be written to " + args.output)
     if words:
         try:
             with open(words[0], "rb") as f:
@@ -662,7 +667,7 @@ def main(argv):
         if re.fullmatch(r"[0-9]+", asked) and int(asked) > 0:
             wait = min(int(asked), 10 ** 9)
         if args.asked:
-            args.asked = os.fsdecode(unname(repo.paths, os.fsencode(args.asked)))
+            args.asked = unname(repo.paths, args.asked)
         work = tempfile.mkdtemp(prefix="consult-")
         if inside(os.path.realpath(work), repo.paths):
             raise Stop("the temporary folder is inside the repository")
@@ -670,7 +675,9 @@ def main(argv):
         check_stopped()
         print(save(args, repo.root, text))
         return 0
-    except Usage:
+    except Usage as problem:
+        if str(problem):
+            print("consult: %s" % problem, file=sys.stderr)
         print(USAGE, file=sys.stderr)
         return 2
     except Exception as problem:  # whatever goes wrong is one line, never a traceback
