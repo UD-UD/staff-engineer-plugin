@@ -770,12 +770,60 @@ git_unprompted() { # git args, run in $root
     "$@" </dev/null
 }
 
+# git_unprompted for a command that talks to origin, with one more way in: when
+# the SSH connection to github.com is refused or unreachable, the same command
+# runs once more over https. The address is rewritten by -c, for that one
+# command: the remote is still `origin`, so git records origin/<branch> and the
+# upstream as usual, and nothing is saved. A rejected push is never run again.
+# LC_ALL=C: the decision, and the callers', read git's own words. Output (both
+# streams) comes back on stdout; after two failures it holds both reasons.
+origin_git() { # fetch|push args, run in $root
+  local out rc again url repo saved kind base_url push=""
+  out=$(export LC_ALL=C; git_unprompted "$@" 2>&1); rc=$?
+  [ "$1" != "push" ] || push=--push
+  url=$(git -C "$root" remote get-url ${push:+"$push"} origin 2>/dev/null)
+  case "$url" in
+    git@github.com:*)       repo=${url#git@github.com:} ;;
+    ssh://git@github.com/*) repo=${url#ssh://git@github.com/} ;;
+    *)                      repo="" ;;
+  esac
+  case "$out" in
+    *"[rejected]"*|*"[remote rejected]"*|*"fetch first"*|*"non-fast-forward"*) repo="" ;;
+    *"Could not read from remote repository"*|*"Permission denied (publickey"*) ;;
+    *) repo="" ;;
+  esac
+  if [ "$rc" -eq 0 ] || [ -z "$repo" ]; then
+    [ -z "$out" ] || printf '%s\n' "$out"
+    return "$rc"
+  fi
+  base_url=${SE_GITHUB_HTTPS:-https://github.com/}
+  again=(-c "url.$base_url.insteadOf=git@github.com:" -c "url.$base_url.insteadOf=ssh://git@github.com/")
+  # The SSH address may itself come from a rewrite in the owner's config (say
+  # https -> git@). The two rules above never see such a saved address, so name
+  # it whole: the longest match wins.
+  saved=""
+  [ -z "$push" ] || saved=$(git -C "$root" config --get remote.origin.pushurl 2>/dev/null)
+  [ -n "$saved" ] || saved=$(git -C "$root" config --get remote.origin.url 2>/dev/null)
+  if [ -n "$saved" ] && [ "$saved" != "$url" ]; then
+    for kind in insteadOf pushInsteadOf; do
+      again+=(-c "url.$base_url$repo.$kind=$saved")
+    done
+  fi
+  url=$out
+  out=$(export LC_ALL=C; git_unprompted "${again[@]}" "$@" 2>&1); rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'over SSH:\n%s\nover https (%s):\n' "$url" "$base_url"
+  fi
+  [ -z "$out" ] || printf '%s\n' "$out"
+  return "$rc"
+}
+
 # Only teardown judges "merged" against a fresh origin: a PR merged on GitHub
 # is invisible until origin/<base> is fetched, and the board must stay instant
 # and offline. Best effort, and only the base branch is fetched, so no local
 # branch or working tree moves.
 if [ "${1:-}" = "teardown" ] && git -C "$root" remote | grep -qFx origin; then
-  if ! git_unprompted fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base" >/dev/null 2>&1; then
+  if ! origin_git fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base" >/dev/null 2>&1; then
     if git -C "$root" rev-parse --verify -q "origin/$base" >/dev/null 2>&1; then
       stale_ref="origin/$base"
     else
@@ -2544,6 +2592,9 @@ cmd_debt() {
 last_handoff() { # plan -> its last Handoff heading, or nothing
   grep -E '^### Handoff (→|->) (cloud|local)' "$1" 2>/dev/null | tail -1
 }
+handoff_count() { # plan -> how many Handoff headings it has
+  grep -cE '^### Handoff (→|->) (cloud|local)' "$1" 2>/dev/null
+}
 handoff_dir() { # heading -> cloud / local: the word right after the arrow, nothing else
   printf '%s' "$1" | sed -E -n 's/^### Handoff (→|->) (cloud|local)([^A-Za-z].*)?$/\2/p'
 }
@@ -2639,7 +2690,7 @@ cmd_handoff() {
 
   # Full refspec: a bare `+name` would read as a force push, and a tag of the
   # same name could shadow the branch.
-  if ! pushed=$(git -C "$root" push -q -u origin "refs/heads/$branch:refs/heads/$branch" 2>&1); then
+  if ! pushed=$(origin_git push -q -u origin "refs/heads/$branch:refs/heads/$branch"); then
     case "$pushed" in
       *"[rejected]"*|*"fetch first"*|*"non-fast-forward"*)
         if [ "$want" = "cloud" ]; then
@@ -2670,38 +2721,103 @@ cmd_handoff() {
 }
 
 cmd_pickup() {
-  local branch plan here there ahead_log behind_log fetched merged
+  local branch plan here there fetched nothing="" moved=""
+  local rel ref name tip took="" candidates="" count=0 others="" notes
   [ "${CLAUDE_CODE_REMOTE:-}" != "true" ] ||
     handoff_refuse pickup "se pickup runs on your machine, once a cloud session has handed the branch back"
   handoff_preflight pickup
-  fetched=$(git -C "$root" fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1) ||
+  fetched=$(origin_git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch") ||
     handoff_refuse pickup "could not fetch $branch from origin:" "$fetched"
   here=$(git -C "$root" rev-parse HEAD)
   there=$(git -C "$root" rev-parse "refs/remotes/origin/$branch")
+  # "Nothing new" is said only after the second look, which may still find work.
   if [ "$here" = "$there" ]; then
-    printf '%snothing new on origin/%s%s\n' "$C_GREEN" "$branch" "$C_RESET"
+    nothing="nothing new on origin/$branch"
   elif git -C "$root" merge-base --is-ancestor "$here" "$there"; then
-    behind_log=$(git -C "$root" log --format='%h %s' "$here..$there")
-    # --no-overwrite-ignore: a file the cloud committed may exist here as an
-    # ignored, uncommitted local copy (private settings); git would replace it.
-    merged=$(git -C "$root" merge -q --ff-only --no-overwrite-ignore "$there" 2>&1) ||
-      handoff_refuse pickup "fast-forward to origin/$branch stopped, nothing changed. Usually the cloud committed a file this checkout keeps ignored: move it aside, then run se pickup again. Git said:" "$merged"
-    printf '%spicked up %d commit(s) from origin/%s:%s\n' "$C_GREEN" "$(printf '%s\n' "$behind_log" | grep -c .)" "$branch" "$C_RESET"
-    printf '%s\n' "$behind_log" | sed 's/^/  /'
-    authorship_warning "$(claude_authored "$here..$there")"
+    pickup_take "origin/$branch" "$there"
+    moved="more "
   elif git -C "$root" merge-base --is-ancestor "$there" "$here"; then
-    printf '%sthis checkout is ahead of origin/%s — nothing to pick up%s\n' "$C_GREEN" "$branch" "$C_RESET"
+    nothing="this checkout is ahead of origin/$branch — nothing to pick up"
   else
-    ahead_log=$(git -C "$root" log --format='%h %s' "$there..$here")
-    behind_log=$(git -C "$root" log --format='%h %s' "$here..$there")
-    handoff_refuse pickup "$branch and origin/$branch have diverged — both moved on, so nothing was changed. Combine them by hand (rebase or merge):" \
-      "$(printf 'here only:\n%s\non origin only:\n%s' "$(printf '%s\n' "$ahead_log" | sed 's/^/  /')" "$(printf '%s\n' "$behind_log" | sed 's/^/  /')")"
+    pickup_diverged "origin/$branch" "$there" "nothing was changed"
   fi
+
+  # The second look: a cloud session may have left its work on a branch of its
+  # own, named after the session's title. A hand-back note in its copy of this
+  # branch's plan that this checkout does not have yet is what ties it to this
+  # branch: an older note is carried by every branch cut since.
+  fetched=$(origin_git fetch -q --prune origin '+refs/heads/claude/*:refs/remotes/origin/claude/*') ||
+    handoff_refuse pickup "could not fetch the claude/ branches from origin:" "$fetched"
+  here=$(git -C "$root" rev-parse HEAD)
+  rel=${plan#"$root"/}
+  notes=$(handoff_count "$plan")
+  while read -r ref; do
+    [ -n "$ref" ] || continue
+    tip=$(git -C "$root" rev-parse "$ref")
+    ! git -C "$root" merge-base --is-ancestor "$tip" "$here" || continue
+    name=${ref#refs/remotes/}
+    if [ "$(handoff_dir "$(last_handoff <(git -C "$root" show "$tip:$rel" 2>/dev/null))")" != "local" ] ||
+      [ "$(handoff_count <(git -C "$root" show "$tip:$rel" 2>/dev/null))" -le "$notes" ]; then
+      others="$others$name $tip
+"
+      continue
+    fi
+    if ! git -C "$root" merge-base --is-ancestor "$here" "$tip"; then
+      # A cloud session starts from the pushed commit. A branch that no longer
+      # holds it is left over from an earlier round.
+      git -C "$root" merge-base --is-ancestor "$there" "$tip" || continue
+      pickup_diverged "$name" "$tip" "nothing ${moved}was changed"
+    fi
+    count=$((count + 1))
+    took="$name $tip"
+    candidates="$candidates$name  $(git -C "$root" log -1 --format='%h %s' "$tip")
+"
+  done <<<"$(git -C "$root" for-each-ref --format='%(refname)' refs/remotes/origin/claude/)"
+
+  [ "$count" -le 1 ] ||
+    handoff_refuse pickup "more than one claude/ branch on origin hands $branch back, so nothing ${moved}was changed. Look at them, then take one with git merge --ff-only <branch>:" "${candidates%?}"
+  if [ "$count" -eq 1 ]; then
+    pickup_take "${took% *}" "${took##* }"
+  elif [ -n "$nothing" ]; then
+    printf '%s%s%s\n' "$C_GREEN" "$nothing" "$C_RESET"
+  fi
+  # Judged from where the checkout ends up, so the command offered still works.
+  here=$(git -C "$root" rev-parse HEAD)
+  while read -r name tip; do
+    [ -n "$name" ] && [ "$tip" != "$here" ] &&
+      git -C "$root" merge-base --is-ancestor "$here" "$tip" || continue
+    printf '%s! %s goes past this commit but was left alone: its plan carries no new hand-back note for %s. To take it by hand: git merge --ff-only %s%s\n' \
+      "$C_YELLOW" "$name" "$branch" "$name" "$C_RESET"
+  done <<<"$others"
+
   if [ -n "$(last_handoff "$plan")" ]; then
     printf '\n%sLast Handoff note (%s):%s\n' "$C_BOLD" "${plan#"$root"/}" "$C_RESET"
     handoff_note "$plan"
   fi
   exit 0
+}
+
+# Fast-forward to <commit>, which holds HEAD, and say what came with it.
+pickup_take() { # name-on-origin commit
+  local from log merged
+  from=$(git -C "$root" rev-parse HEAD)
+  log=$(git -C "$root" log --format='%h %s' "$from..$2")
+  # --no-overwrite-ignore: a file the cloud committed may exist here as an
+  # ignored, uncommitted local copy (private settings); git would replace it.
+  merged=$(git -C "$root" merge -q --ff-only --no-overwrite-ignore "$2" 2>&1) ||
+    handoff_refuse pickup "fast-forward to $1 stopped, nothing ${moved}changed. Usually the cloud committed a file this checkout keeps ignored: move it aside, then run se pickup again. Git said:" "$merged"
+  printf '%spicked up %d commit(s) from %s:%s\n' "$C_GREEN" "$(printf '%s\n' "$log" | grep -c .)" "$1" "$C_RESET"
+  printf '%s\n' "$log" | sed 's/^/  /'
+  authorship_warning "$(claude_authored "$from..$2")"
+}
+
+pickup_diverged() { # name-on-origin commit what-was-changed
+  local ahead_log behind_log side=$1
+  [ "$1" != "origin/$branch" ] || side=origin
+  ahead_log=$(git -C "$root" log --format='%h %s' "$2..HEAD")
+  behind_log=$(git -C "$root" log --format='%h %s' "HEAD..$2")
+  handoff_refuse pickup "$branch and $1 have diverged — both moved on, so $3. Combine them by hand (rebase or merge):" \
+    "$(printf 'here only:\n%s\non %s only:\n%s' "$(printf '%s\n' "$ahead_log" | sed 's/^/  /')" "$side" "$(printf '%s\n' "$behind_log" | sed 's/^/  /')")"
 }
 
 cmd_decisions() {
