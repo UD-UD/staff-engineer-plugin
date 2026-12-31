@@ -1,4 +1,5 @@
 ## 2026-12-04 — Hand work to a cloud session through the plan file
+**Replaced by:** 2026-12-31-se-starts-the-cloud-session-itself.md
 
 **Decided.** When the workstation goes off mid-feature (the owner's case), the work moves to a
 Claude cloud session and back through two things the cloud can see: the pushed branch, and a

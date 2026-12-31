@@ -9,7 +9,6 @@
 ![skills](https://img.shields.io/badge/skills-14-8CC8F0)
 ![agents](https://img.shields.io/badge/agents-5-A78BD4)
 ![zero LLM CLI](https://img.shields.io/badge/se%20CLI-zero%20LLM-2C7A52)
-[![tests](https://img.shields.io/github/actions/workflow/status/UD-UD/staff-engineer-plugin/test.yml?branch=main&label=tests)](https://github.com/UD-UD/staff-engineer-plugin/actions/workflows/test.yml)
 
 **Plan before coding. Build in parallel waves. Review with fresh eyes.<br>
 Ship through worktrees — main is never touched directly.**
@@ -107,17 +106,28 @@ none of the conversation, so the branch's plan carries the work: a dated
 Handoff note in it stands in for the conversation.
 
 1. **`/se:handoff`** before you leave. It writes the note (done, next, open
-   questions, anything that lived only in the chat), commits your open work
-   once you have seen the messages, and runs `se handoff`, which refuses
-   until all of that is true, then pushes.
-2. **Start the cloud session.** Run the `claude --cloud "…"` line it prints
-   in a terminal on this machine, or open claude.ai/code on your phone and
-   pick the repo, the branch and the printed prompt. The prompt tells the
-   cloud to read the note first and to leave one back before it stops.
-3. **Back at the desk:** `se pickup` in the branch's worktree fast-forwards
-   to the cloud's commits and prints its note. It refuses, moving nothing,
-   when you have uncommitted work or both sides moved on. Meanwhile the
-   board marks the branch "handed to the cloud".
+   questions, anything that lived only in the chat), shows you the files and
+   commit messages, and asks once. On your yes it commits and runs
+   `se handoff --start`, which refuses until all of that is true, pushes, and
+   starts the cloud session. The prompt tells the cloud to read the note
+   first and to leave one back before it stops.
+2. **Nothing to paste.** The session's link is kept with the branch (local
+   git config, never pushed), and a second start is refused while it is kept,
+   unless you add `--again`. When `se` cannot start the session, it prints
+   the `claude --cloud` command and the claude.ai/code route for your phone,
+   as plain `se handoff` does.
+3. **While you are away,** a desk session that can read cloud sessions checks
+   on it every 30 minutes and runs `se pickup` when it has finished. These
+   checks stop when the Claude window closes.
+4. **Back at the desk:** `se pickup` in the branch's worktree fast-forwards to
+   the cloud's commits, also from a `claude/…` branch of the cloud's own, and
+   prints its note. It refuses, moving nothing, when you have uncommitted work
+   or both sides moved on. Two such branches are refused too; a fast-forward
+   to `origin/<branch>` already made stands. Meanwhile the board marks the
+   branch "handed to the cloud" and shows the link.
+
+If SSH to github.com is refused, `se` tries once more over https. This is
+for GitHub only and uses whatever credential the machine has saved.
 
 Once per repo:
 - Install the Claude GitHub App on the repo, or run `/web-setup`.
@@ -401,6 +411,8 @@ A ready card says how many waves it has.
   drop it. Nothing else can be changed there.
 - Cards show their ids, and an In progress card shows its waves as small cards
   inside it, plus its session id with a button that copies the resume command.
+  A card whose branch was handed to the cloud links to that session, on the
+  machine that started it.
 - Click a card's title for a side panel about that card. It is written to be
   read by you, not by a builder: the plan's `## In plain words` section shows
   as "What this does", each check of its test plan shows as one plain
@@ -575,9 +587,9 @@ update only when the version changes.
 | `/se:pr` | Self-reviewed PR with why-focused description and risk callouts |
 | `/se:status` | Runs `se` and helps act on its anomalies |
 | `/se:board` | The project board: writes down an idea as an epic, breaks an epic into tasks, does a card's next step on "work on SE-002", and opens or reads the one board when you ask, never by itself |
-| `/se:handoff` | Leaving your desk: writes the plan's Handoff note, commits open work you have seen, runs `se handoff` to push and print the cloud route; in the cloud, hands back the same way |
+| `/se:handoff` | Leaving your desk: writes the plan's Handoff note, asks once, then commits, pushes and starts the cloud session (`se handoff --start`); in the cloud, hands back with `se handoff` |
 | `/se:retro` | User-invoked look-back at the session/branch; classifies each finding as mechanical (a guard rule, `se` verb, or test) or judgement (a principle or skill edit) |
-| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name> [<name> …]` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal of one or several worktrees — no pull needed first, with a checked backup of the files `worktree.json` lists under `backup`); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed and plan drafts waiting to be built; `se deliverables` checks that the files a plan promises are committed; `se decisions` finds past decisions, checks new ones and splits an old single-file log; `se handoff` / `se pickup` push a branch to a cloud session and fast-forward its work back, refusing anything unsafe; `se codex` reports whether the Codex CLI is installed and logged in; `se board` shows cards in six computed columns (`next`, `card`, `rank`, `prefix`), for one project, for all (`--all`), or on one local page (`open`) — all zero LLM tokens |
+| `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name> [<name> …]` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal of one or several worktrees — no pull needed first, with a checked backup of the files `worktree.json` lists under `backup`); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed and plan drafts waiting to be built; `se deliverables` checks that the files a plan promises are committed; `se decisions` finds past decisions, checks new ones and splits an old single-file log; `se handoff` / `se pickup` push a branch to a cloud session (`--start` starts it) and fast-forward its work back, refusing anything unsafe; `se codex` reports whether the Codex CLI is installed and logged in; `se board` shows cards in six computed columns (`next`, `card`, `rank`, `prefix`), for one project, for all (`--all`), or on one local page (`open`) — all zero LLM tokens |
 | `se cases` *(terminal)* | Is every case in the branch's cases file named on a line the branch added to a test file? Exit 1 lists the ones that are not |
 | `facts` *(terminal)* | The knowledge base: `about` · `list` · `add` · `confirm` · `close` · `reopen` · `guard` · `check` |
 
@@ -654,7 +666,7 @@ staff-engineer-plugin/
 ├── agents/                  # builder (sonnet) · staff-reviewer · inquisitor · explainer (sonnet) · peer (fable)
 ├── hooks/                   # SessionStart + SubagentStart injections, se-on-path.sh, PreToolUse → git-guard.sh · confirm-guard.sh · scratchpad-guard.sh · facts hook
 ├── tests/                   # 283-assertion suite for the guards, the manifest, and every se verb
-├── .github/workflows/       # the same suite on every push and PR (Ubuntu 24.04; on macOS, run it locally)
+├── .github/workflows/       # the same suite on Ubuntu 24.04, started by hand only; it is run locally
 └── assets/                  # README art
 ```
 
@@ -669,7 +681,8 @@ staff-engineer-plugin/
   blocks the tool call).
 - **Agents**: `model:` and `tools:` live in each agent's frontmatter —
   builders and the explainer run Sonnet; flip to Haiku for cheaper runs.
-- **Tests**: `bash tests/run.sh` before a PR — the same 48 checks CI runs.
+- **Tests**: `bash tests/run.sh` before a PR. The suite is run locally; CI
+  does not run it by itself.
 - **Color**: `SE_COLOR=auto|always|never` (default `auto`: color only on a
   tty); `NO_COLOR` is respected.
 
@@ -682,115 +695,6 @@ style are adapted from [ponytail](https://github.com/DietrichGebert/ponytail) (M
 
 ## Status & known limitations
 
-First draft, evolving fast. Honest edges:
-
-- git-guard regexes scan the whole command string, so a flag inside a quoted
-  string can false-positive; `git commit -F file` messages aren't scanned.
-- The guard and `se` need `python3` on PATH.
-- The `confirm` prompt matches text in Bash commands. A deploy reached
-  through a wrapper script or alias the project did not list is not caught,
-  nor is one made through a tool other than Bash; a command that only
-  mentions the text (`grep "pnpm deploy:dev" README.md`) prompts too. A
-  `guards.json` that cannot be read switches the prompt off with a warning,
-  and refuses commits until it is fixed. The file is read from the repo of
-  the session's working directory, so a command that `cd`s into another
-  repo first is judged by the wrong file.
-- The `placeholders` check reads the working tree, as the debug-tag rule
-  does. A file moved with plain `mv` reads as a new file until the move is
-  staged, and the rule follows each branch's own `guards.json`.
-- The main-branch rule resolves the branch from the session's working
-  directory; a command that `cd`s elsewhere first can evade it.
-- `se` can't see sessions started from a *subdirectory* of a worktree
-  (different encoded path); `~/.claude/history.jsonl` is the fallback index.
-- `se teardown` and the board's merged detection need a real merge commit —
-  a squashed or fast-forwarded branch reads as unmerged and is refused; use
-  manual `git worktree remove` + `git branch -d` for those.
-- The knowledge base is git-ignored, so it is missing from cloud sessions
-  and other clones, and a full `git clean -x` deletes it. Its only history
-  is what each item's own file keeps. `se board sync` leaves it out too, so
-  a second machine builds its own.
-- A knowledge folder that git tracks is never shown to agents: it came with
-  the repository, so its items are not your word. Committing anything under
-  `.se/`, or adding it as a submodule, therefore turns the hook off for that
-  project, `facts about` prints nothing from it and `facts check` compares
-  nothing. The other `facts` commands still read such a folder when you run
-  them yourself. A name that differs from `.se` only by letter case counts
-  too, on any file system (`.SE`, or one written with a long s), and so
-  does a knowledge folder that is a git checkout of its own.
-- Once such a folder also holds an item of your own that no commit holds,
-  `facts check` stops with exit 2, names the tracked path, and the `pr`
-  skill opens no pull request: otherwise one tracked file would switch off
-  the check on tests that guard your own items. Read each file git tracks there
-  first: delete the ones you did not write (`git rm <path>`), and take your
-  own out of git but keep them (`git rm --cached <path>`), or do as the
-  next point describes for the board's branch. Then run it again. A file
-  that is only taken out of git stays in the folder and is shown as your
-  word from then on.
-- A commit you pull that tracks a file under the exact name of one of your
-  items replaces yours without a word, as git overwrites ignored files.
-  It takes someone who knows the item's name.
-- The same holds when the `se-board` branch carries a `knowledge` folder,
-  which only happens when someone pushed one there: `se board sync` says so
-  in one line and nothing from the folder is shown. To use the folder again,
-  read each file the branch brought, delete the ones that are not yours, and
-  take the rest off the branch (`git -C .se rm -r --cached knowledge`, commit,
-  sync). Whatever is left in the folder after that is shown as your word.
-  If that sync stops because the branch moved on meanwhile, move the files
-  you kept out of the folder, sync, and move them back.
-  While the branch carries the folder, a sync stops, pushing nothing, when
-  you changed one of the files it brought and the branch has moved on, or
-  when it brings a file under the name of one of your own.
-- `facts check` fails on any guarding test the base branch once had and no
-  longer has, whenever the commit that removed it was made. So a test the
-  base branch dropped long ago, and that one worktree wrote again under the
-  same name, fails on every other branch until that worktree merges.
-- A cloned repository can ship a `HEAD` file inside `.se`, which gives the
-  folder the shape of a git repository of its own, with a configuration
-  that can name a command to run. When the knowledge folder holds items,
-  `facts check` then asks git nothing from inside it, stops with exit 2 and
-  names the file: take it out of git (`git rm`) and run the check again.
-- A guard reached through a linked folder is followed as the link stood
-  where the branch forked. One whose link the base branch removed together
-  with the test is only listed, not failed.
-- One folder is shared by every worktree, so an item confirmed during
-  unfinished work is seen by every branch at once.
-- Reviewers are kept away from the knowledge base and the case lists by a
-  hook that refuses the read, and refuses `facts` and `se cases`, plus an
-  instruction. The hook sees only a shell command's text, so a broad
-  command (`cat docs/plan/*.md`, a search of the whole repo) can still
-  reach a case list, and so can a script that runs `facts` for them. It
-  errs towards refusing: a line that sets a variable to text that reads
-  like running `facts` (`MSG='see facts' git log`) is refused too. It is
-  a backstop against a reviewer reading too much, not a wall: a line built
-  to get round it can (`X=$(a; b) facts list`). A
-  reviewer of se itself cannot run `facts` by hand; it runs the tests.
-- The Codex second opinion is not kept from either: Codex reads the whole
-  repository, the case lists and the knowledge folder included.
-- `se cases` never counts a file under `docs/` or in a build service's own
-  folder (`.github/`, `.gitlab/`, `.circleci/`, `.buildkite/`). Otherwise it
-  takes a test file to be one with `test` or `spec` in its path
-  (`tests/x.sh`, `x.test.ts`, `x_test.go`, `XTest.java`). A project that
-  names its tests another way, or keeps them inside its source files, gets
-  every case reported as untested.
-- Every case is named in a test, and a reviewer reads the tests. What is
-  kept from reviewers is the list as a checklist, not the tests themselves.
-- "Discuss first, write once" is wording: no script can tell when a
-  discussion has concluded.
-- The `facts` hook runs on every read, edit, search and shell call and adds
-  30 to 75 ms to each.
-- The board page: right after the machine wakes from sleep the page takes a
-  few seconds to reconnect, and `se board open` in that gap opens a second
-  tab. A server left running across a plugin update is replaced on the
-  next `se board open`; until then it shows the old version's rules. The
-  page shows each read for up to a minute, so a change made elsewhere (a
-  commit, a pull request) takes that long to appear; an idea added or moved
-  on the page shows at once.
-- The board's "test file" rule knows common names only (`tests/`, `test/`,
-  `__tests__/`, `*.test.*`, `*.spec.*`, `test_*`, `*_test.*`); a project
-  that names tests differently shows a card as In progress too early.
-- Two machines that each give out ids before syncing can give one number to
-  two cards. The sync then stops on `.se/ids` for you to settle.
-- Nothing blocks building a card that is not ready.
-- Builder file-scope discipline is instruction-enforced, not mechanical.
-- So are the stage gates (principle 4): a hook can't tell approval from
-  silence, so they live in the principles and skills, not in a script.
+First draft, evolving fast. What the guard, `se`, the knowledge base and the
+board miss or cannot do is listed on its own page:
+[Status and known limitations](docs/status-and-limitations.md).

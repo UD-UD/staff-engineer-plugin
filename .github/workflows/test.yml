@@ -1,9 +1,9 @@
 name: tests
 
+# Started by hand only. The suite is run locally (`bash tests/run.sh`), not
+# on every push or pull request.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   test:

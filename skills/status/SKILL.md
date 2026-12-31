@@ -30,8 +30,9 @@ id. Questions about what is planned, ready or in review are answered by
      before the teardown, never after, since the merged plan file is the
      record of what was built.
    - no plan file → offer `/se:plan`.
-   - handed to the cloud → once the cloud session has handed it back, run
-     `se pickup` in that worktree (the `handoff` skill, step 5).
+   - handed to the cloud (the line carries the session's link when one is
+     kept) → once the cloud session has handed it back, run `se pickup` in
+     that worktree (the `handoff` skill, step 6).
    - `context:` findings (a `CLAUDE.md` past 200 lines, a memory index past
      its cutoff, index lines naming missing notes, notes the index omits) →
      `se context` shows the detail; propose the fix, change nothing unasked.

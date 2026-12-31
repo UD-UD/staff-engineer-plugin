@@ -35,12 +35,412 @@ block() {
   exit 2
 }
 
+# --- Which command carries which flag (rules 1, 3 and 5) -------------------
+# A flag counts only for the simple command it belongs to. The helper prints
+# "split" and then what it found: skip (commit), force and pushskip (push),
+# wtforce (worktree remove), and whole when part of the line cannot be judged.
+# A program that runs its argument has that argument judged; any other command
+# that only mentions a git command is read as the whole-line check reads it.
+split_commands() {
+  python3 -I -c '
+import re, sys
+
+SQ, DQ, BS, NL = chr(39), chr(34), chr(92), chr(10)
+SHELLS = ("bash", "sh", "zsh", "dash", "ksh")
+# Words that may stand in front of the name of the command that really runs.
+LEADING = ("if", "then", "elif", "else", "do", "while", "until", "!", "time", "{", "}",
+           "command", "builtin", "exec", "env", "nohup", "nice", "sudo")
+# Programs that run an argument as a command, shells and eval aside.
+RUNNERS = ("ssh", "su", "sudo", "doas", "trap", "env", "nohup", "time", "timeout", "watch",
+           "nice", "xargs", "find", "parallel", "nodejs", "php", "osascript")
+INTERPRETERS = r"(python|perl|ruby|node|[gmn]?awk)[\d.]*\Z"
+# These join their arguments and have a shell split them again.
+JOINERS = ("ssh", "watch", "parallel")
+# Not judged strictly themselves, but a joiner may stand behind them.
+WRAPPERS = ("setsid", "stdbuf", "ionice", "sshpass", "flock", "caffeinate")
+# Flag text, wherever it stands. Only a commit message may hold it harmlessly.
+FLAG = re.compile(r"--no-verify|--force(?![\w-])|(?<!\S)-[nf](?!\S)", re.I)
+found = set()
+lease_on_line = False
+
+class Word(str):
+    # loose: the shell may still split or expand it into other words.
+    # var: a loose variable. dyn: a variable this shell expands, quoted or not.
+    loose = var = dyn = False
+
+def split(text):
+    # The simple commands of text: for each, its words with the quoting taken
+    # off, and the text it was written as.
+    cmds, words, word = [], [], None
+    marks = set()
+    start = 0
+    drop = False    # the next word is the target of a redirection
+    i, n = 0, len(text)
+
+    def end_word():
+        nonlocal word, drop
+        if word is not None:
+            if drop and FLAG.search(word) and re.search(r"\s", word):
+                found.add("whole")
+            if not drop:
+                w = Word(word)
+                for mark in marks:
+                    setattr(w, mark, True)
+                words.append(w)
+            word, drop = None, False
+            marks.clear()
+
+    def end_cmd(at):
+        nonlocal words, drop, start
+        end_word()
+        if words:
+            cmds.append((words, text[start:at]))
+        words, drop, start = [], False, at + 1
+
+    while i < n:
+        c = text[i]
+        if c == BS:
+            nxt = text[i + 1:i + 2]
+            if nxt != NL:
+                word = (word or "") + nxt
+            i += 2
+        elif c == SQ or text[i:i + 2] == "$" + SQ:
+            ansi = c != SQ
+            j = i + (2 if ansi else 1)
+            buf = ""
+            while j < n and text[j] != SQ:
+                if ansi and text[j] == BS:
+                    buf += text[j:j + 2]
+                    j += 2
+                else:
+                    buf += text[j]
+                    j += 1
+            if j >= n:
+                raise ValueError("unbalanced quote")
+            if ansi:
+                buf = buf.encode("latin-1", "backslashreplace").decode("unicode_escape")
+            word = (word or "") + buf
+            i = j + 1
+        elif c == DQ:
+            j = i + 1
+            buf = ""
+            while j < n and text[j] != DQ:
+                if text[j] == "$":
+                    marks.add("dyn")
+                    # "$@" and "${a[@]}" make several words even when quoted.
+                    if re.compile(r"\$(@|\{[^}]*@)").match(text, j):
+                        marks.update(("loose", "var"))
+                if text[j] == BS and text[j + 1:j + 2] in (DQ, BS, "$", "`", NL):
+                    if text[j + 1] != NL:
+                        buf += text[j + 1]
+                    j += 2
+                else:
+                    buf += text[j]
+                    j += 1
+            if j >= n:
+                raise ValueError("unbalanced quote")
+            word = (word or "") + buf
+            i = j + 1
+        elif c == "#" and word is None:
+            while i < n and text[i] != NL:
+                i += 1
+        elif c in " \t\r":
+            end_word()
+            i += 1
+        elif c in "<>" or text[i:i + 2] == "&>":
+            # 2>&1, >>log: neither the number nor the target is an argument.
+            if word is not None and word.isdigit():
+                word = None
+                marks.clear()
+            end_word()
+            i += 1
+            while i < n and text[i] in "<>&|":
+                i += 1
+            drop = True
+        elif c in ";&|()" or c == NL:
+            end_cmd(i)
+            i += 1
+        else:
+            if c == "$":
+                marks.update(("loose", "var", "dyn"))
+            elif c in "{*?[":
+                marks.add("loose")
+            word = (word or "") + c
+            i += 1
+    end_cmd(n)
+    return cmds
+
+def base(word):
+    return word.rsplit("/", 1)[-1]
+
+def buried(a):
+    # Flag text inside a longer word, which git does not read as that flag.
+    return bool(FLAG.search(a)) and bool(re.search(r"\s|=", a) or not a.startswith("-"))
+
+def flags(args, valued, attached, long_valued, commit=False):
+    # The options git would read: (long options, short option letters), and
+    # whether an argument holds text the shell may still turn into an option.
+    longs, shorts = [], set()
+    dynamic, ended = False, False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        seen, takes, message = a, False, False
+        attached_message = False
+        if a == "--":
+            ended = True
+        elif a.startswith("--"):
+            longs.append(a)
+            name, eq, _ = a.partition("=")
+            if name in long_valued or name == "--message":
+                seen, takes, message = name, not eq, commit and name == "--message"
+                attached_message = message and bool(eq)
+        elif a.startswith("-"):
+            for k, ch in enumerate(a[1:], 1):
+                if not ch.isalnum():
+                    break
+                shorts.add(ch)
+                if ch in valued:
+                    seen, takes, message = a[:k + 1], k == len(a) - 1, commit and ch == "m"
+                    attached_message = message and not takes
+                    break
+                if ch in attached:
+                    seen = a[:k + 1]
+                    break
+        if not attached_message and buried(a):
+            found.add("whole")
+        if any(mark in seen for mark in "${*?"):
+            dynamic = True
+        # Only a message may look like a flag without being one. Any other
+        # value that starts with a dash is read as a flag too.
+        if takes and not ended and i < len(args) and (message or not args[i].startswith("-")):
+            if not message and buried(args[i]):
+                found.add("whole")
+            i += 1
+    if dynamic:
+        found.add("whole")
+    return longs, shorts
+
+def no_verify(longs):
+    # git takes any shortening that only one option starts with.
+    return any(a.startswith("--no-verify") or
+               (len(a) >= len("--no-veri") and "--no-verify".startswith(a)) for a in longs)
+
+def old_check(text, written=False):
+    # The whole-line check, applied to part of the line. written: the text as
+    # typed, read just as the whole line would be. Otherwise the words handed
+    # to a program that runs them, where quotes and brackets only separate.
+    t = text if written else re.sub("[" + SQ + DQ + "(),;]", " ", text)
+    if re.search(r"git\s+commit", t):
+        if "--no-verify" in t or re.search(r"\s-n(\s|\Z)", t):
+            found.add("skip")
+    lease = "--force-with-lease" in t or (written and lease_on_line)
+    if re.search(r"git\s+push", t) and not lease:
+        if re.search(r"--force(\s|\Z)", t) or re.search(r"\s-f(\s|\Z)", t):
+            found.add("force")
+        if "--no-verify" in t:
+            found.add("pushskip")
+    low = t.lower()
+    if re.search(r"git\s+worktree\s+remove", low):
+        if re.search(r"--force(\s|\Z)", low) or re.search(r"\s-f(\s|\Z)", low):
+            found.add("wtforce")
+
+def git_call(args):
+    # args: the words after "git". True when it is one of the three judged here.
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                              "--super-prefix", "--config-env", "--attr-source") else 1
+    # An option or value the shell can still expand may bring words with it.
+    if any(a.loose or buried(a) for a in args[:i]):
+        found.add("whole")
+    if i >= len(args):
+        return
+    verb, rest = args[i], args[i + 1:]
+    judged_verb = verb in ("commit", "push") or (
+        verb.lower() == "worktree" and [w.lower() for w in rest[:1]] == ["remove"])
+    if judged_verb and any(a.loose for a in rest):
+        found.add("whole")
+    if "$" in verb:
+        found.add("whole")
+    elif verb == "commit":
+        longs, shorts = flags(rest, "mFCct", "uS", (
+            "--message", "--file", "--author", "--date", "--reuse-message", "--reedit-message",
+            "--fixup", "--squash", "--template", "--trailer", "--cleanup", "--pathspec-from-file"),
+            commit=True)
+        if "n" in shorts or no_verify(longs):
+            found.add("skip")
+    elif verb == "push":
+        longs, shorts = flags(rest, "o", "", ("--push-option", "--repo", "--receive-pack", "--exec"))
+        if "f" in shorts or "--force" in longs:
+            found.add("force")
+        if no_verify(longs):
+            found.add("pushskip")
+    elif verb.lower() == "worktree" and [w.lower() for w in rest[:1]] == ["remove"]:
+        longs, shorts = flags(rest[1:], "", "", ())
+        # --force is the only long option here that starts with f.
+        if "f" in shorts or "F" in shorts or any(
+                len(a) > 2 and "--force".startswith(a.lower()) for a in longs):
+            found.add("wtforce")
+    else:
+        return False
+    return True
+
+def shell_call(args):
+    # args: the words after the name of a shell. Returns the position of the
+    # command text it judged, if it was handed one.
+    i, takes_text = 0, False
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            i += 1
+            break
+        if len(a) < 2 or a[0] not in "-+":
+            break
+        if a.startswith("--"):
+            i += 2 if a in ("--rcfile", "--init-file") else 1
+            continue
+        takes_text = takes_text or (a[0] == "-" and "c" in a)
+        i += 2 if a[-1] in "oO" else 1
+    if takes_text:
+        if i < len(args):
+            # Filled in by this shell, then read again as code.
+            if args[i].dyn:
+                found.add("whole")
+            judge(args[i])
+            return i
+    elif i >= len(args):
+        # A shell reading its script from a pipe: the script is not in view.
+        found.add("whole")
+
+def judge(text):
+    joined = text.replace(BS + NL, "")
+    if any(mark in joined for mark in ("`", "$(", "<(", ">(", "<<")):
+        raise ValueError("cannot be split")
+    for words, written in split(text):
+        runner, name, assigned = False, "", 0
+        while assigned < len(words) and re.match(r"[A-Za-z_]\w*\+?=", words[assigned]):
+            assigned += 1
+        for w in words:
+            if w in LEADING or w.startswith("-") or re.match(r"[A-Za-z_]\w*\+?=", w):
+                runner = runner or w in RUNNERS
+                continue
+            # The name of the command. Held in a variable, it cannot be judged.
+            name = base(w)
+            if "$" in name:
+                found.add("whole")
+            break
+        # An alias carries its text to wherever its name is typed.
+        if name == "alias":
+            found.add("whole")
+        strict = runner or name in RUNNERS or bool(re.match(INTERPRETERS, name))
+        # A variable where the git word would be looked for may be that word.
+        # zsh reads =git as the path of git.
+        gits = [i for i, w in enumerate(words) if base(w).lstrip("=").lower() == "git"]
+        if any(w.var for w in words[assigned:gits[0] + 1 if gits else len(words)]):
+            found.add("whole")
+        judged, handed = False, set()
+        for i, w in enumerate(words):
+            program = base(w)
+            if i in gits:
+                judged = git_call(words[i + 1:]) or judged
+            elif program in SHELLS:
+                at = shell_call(words[i + 1:])
+                if at is not None:
+                    handed.add(i + 1 + at)
+            elif program == "eval":
+                if any(a.dyn for a in words[i + 1:]):
+                    found.add("whole")
+                judge(" ".join(words[i + 1:]))
+                handed.update(range(i + 1, len(words)))
+        # xargs adds arguments that are not in view.
+        if "xargs" in map(base, words) and any(re.search(r"\bgit\b", w) for w in words):
+            found.add("whole")
+        joiner = next((i for i, w in enumerate(words) if base(w) in JOINERS and
+                       (strict or name in WRAPPERS or base(w) == name)), None)
+        if joiner is not None:
+            # No message value is skipped: it is split again on the other side.
+            rest = words[joiner + 1:]
+            for i, w in enumerate(rest):
+                if re.search(r"\bgit\b", w, re.I):
+                    old_check(" ".join(rest[i:]))
+                    break
+            if any(w.dyn for w in words):
+                found.add("whole")
+        if judged:
+            # Words in front of git: an assignment or a wrapper value.
+            if any(FLAG.search(w) and re.search(r"\s", w) for w in words[:gits[0] if gits else 0]):
+                found.add("whole")
+            continue
+        if strict and any(w.dyn for w in words):
+            found.add("whole")
+        # A git command written inside one word.
+        for i, w in enumerate(words):
+            if i not in handed and re.search(r"\bgit\s+(commit|push|worktree)\b", w, re.I):
+                if strict:
+                    # With the words after it: a program may append them.
+                    old_check(" ".join(words[i:]))
+                else:
+                    old_check(written, True)
+
+try:
+    line = sys.stdin.buffer.read().decode("utf-8", "replace")
+    lease_on_line = "--force-with-lease" in line
+    judge(line)
+except Exception:
+    found.add("whole")
+print(" ".join(["split"] + sorted(found)))
+' se-split 2>/dev/null
+}
+
+commit_skip=0 push_force=0 push_skip=0 wt_force=0
+
+# The check on the whole line, for what the helper cannot judge.
+whole_line_check() {
+  if [[ "$cmd" =~ git[[:space:]]+commit ]]; then
+    if [[ "$cmd" =~ --no-verify ]] || [[ "$cmd" =~ [[:space:]]-n([[:space:]]|$) ]]; then
+      commit_skip=1
+    fi
+  fi
+  if [[ "$cmd" =~ git[[:space:]]+push ]] && [[ ! "$cmd" =~ --force-with-lease ]]; then
+    if [[ "$cmd" =~ --force([[:space:]]|$) ]] || [[ "$cmd" =~ [[:space:]]-f([[:space:]]|$) ]]; then
+      push_force=1
+    fi
+    if [[ "$cmd" =~ --no-verify ]]; then
+      push_skip=1
+    fi
+  fi
+  if [[ "$lc_cmd" =~ git[[:space:]]+worktree[[:space:]]+remove ]]; then
+    if [[ "$lc_cmd" =~ --force([[:space:]]|$) ]] || [[ "$lc_cmd" =~ [[:space:]]-f([[:space:]]|$) ]]; then
+      wt_force=1
+    fi
+  fi
+}
+
+# The helper only starts for a command that can name git, quoting aside.
+if [[ "$(printf '%s' "$lc_cmd" | tr -d '\\\n"'\')" == *git* ]] || [[ "$cmd" == *"\$'"* ]]; then
+  verdict=$(printf '%s' "$cmd" | split_commands) || verdict=""
+  case "$verdict" in
+    split|"split "*)
+      for f in ${verdict#split}; do
+        case "$f" in
+          skip) commit_skip=1 ;;
+          force) push_force=1 ;;
+          pushskip) push_skip=1 ;;
+          wtforce) wt_force=1 ;;
+          whole) whole_line_check ;;
+        esac
+      done
+      ;;
+    *) whole_line_check ;;
+  esac
+fi
+
 # --- Rule 1: no bypassing commit hooks -------------------------------------
 # Catches --no-verify and the -n shorthand on git commit.
-if [[ "$cmd" =~ git[[:space:]]+commit ]]; then
-  if [[ "$cmd" =~ --no-verify ]] || [[ "$cmd" =~ [[:space:]]-n([[:space:]]|$) ]]; then
-    block "Blocked: 'git commit --no-verify' bypasses commit hooks. Fix whatever the hook is failing on instead of skipping it."
-  fi
+if [ $commit_skip -eq 1 ]; then
+  block "Blocked: 'git commit --no-verify' bypasses commit hooks. Fix whatever the hook is failing on instead of skipping it."
 fi
 
 # --- Rule 2: no agent authorship in commits --------------------------------
@@ -69,13 +469,11 @@ fi
 
 # --- Rule 3: no plain force-push -------------------------------------------
 # --force-with-lease is the acceptable form; bare --force / -f is not.
-if [[ "$cmd" =~ git[[:space:]]+push ]] && [[ ! "$cmd" =~ --force-with-lease ]]; then
-  if [[ "$cmd" =~ --force([[:space:]]|$) ]] || [[ "$cmd" =~ [[:space:]]-f([[:space:]]|$) ]]; then
-    block "Blocked: plain force-push can destroy remote history. Use 'git push --force-with-lease' if a rewrite is truly needed, and never against a shared branch."
-  fi
-  if [[ "$cmd" =~ --no-verify ]]; then
-    block "Blocked: 'git push --no-verify' bypasses pre-push hooks. Fix the underlying failure instead."
-  fi
+if [ $push_force -eq 1 ]; then
+  block "Blocked: plain force-push can destroy remote history. Use 'git push --force-with-lease' if a rewrite is truly needed, and never against a shared branch."
+fi
+if [ $push_skip -eq 1 ]; then
+  block "Blocked: 'git push --no-verify' bypasses pre-push hooks. Fix the underlying failure instead."
 fi
 
 # --- Rule 4: main is untouched ---------------------------------------------
@@ -95,10 +493,8 @@ fi
 # 'git worktree remove --force' discards a dirty worktree's uncommitted
 # changes unrecoverably. If plain remove refuses, that's a signal, not an
 # obstacle.
-if [[ "$lc_cmd" =~ git[[:space:]]+worktree[[:space:]]+remove ]]; then
-  if [[ "$lc_cmd" =~ --force([[:space:]]|$) ]] || [[ "$lc_cmd" =~ [[:space:]]-f([[:space:]]|$) ]]; then
-    block "Blocked: 'git worktree remove --force' discards uncommitted work unrecoverably. Check 'git status' in the worktree, save what matters, then remove without --force."
-  fi
+if [ $wt_force -eq 1 ]; then
+  block "Blocked: 'git worktree remove --force' discards uncommitted work unrecoverably. Check 'git status' in the worktree, save what matters, then remove without --force."
 fi
 
 # --- Rule 6: no debug tags in the working tree ------------------------------

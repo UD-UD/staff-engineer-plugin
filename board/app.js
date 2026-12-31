@@ -109,6 +109,18 @@ function copyButton(session) {
   return node;
 }
 
+const CLOUD_ID = /^session_[A-Za-z0-9]+$/;
+
+// The address is built here from the id; the one in the data is never followed.
+function cloudParts(cloud) {
+  if (!cloud || !CLOUD_ID.test(cloud.id)) return [];
+  const link = el('a', '', 'Open the cloud session');
+  link.href = 'https://claude.ai/code/' + cloud.id;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  return cloud.date ? [el('span', '', 'In the cloud since ' + cloud.date), link] : [link];
+}
+
 // The word says the state; the colour only repeats it.
 function waveState(wave) {
   if (wave.done === wave.total) return 'Done';
@@ -185,6 +197,13 @@ function card(c, project, place, ranked) {
     const copy = copyButton(c.session);
     mark(copy, project, c, 'copy');
     line.append(el('span', '', 'Session ' + c.session.id.slice(0, 8)), copy);
+    node.append(line);
+  }
+
+  const cloud = cloudParts(c.cloud);
+  if (cloud.length) {
+    const line = el('div', 'session');
+    line.append(...cloud);
     node.append(line);
   }
 
@@ -613,6 +632,12 @@ function cardParts(d) {
     const resume = el('div', 'resume');
     resume.append(el('code', '', resumeCommand(d.session)), copyButton(d.session));
     parts.push(resume);
+  }
+  const cloud = cloudParts(d.cloud);
+  if (cloud.length) {
+    const line = el('p', 'session');
+    line.append(...cloud);
+    parts.push(line);
   }
   if (d.idea.length) parts.push(part('The idea', prose(d.idea, d.link)));
 

@@ -565,5 +565,193 @@ assert_exit "rule 8: a marketplace mismatch that is not committed does not block
 rc=$(guard_rc 'git status' "$featrepo")
 assert_exit "plain git status allowed" 0 "$rc"
 
+# --- A flag counts only for the command it belongs to ------------------------
+M1="Blocked: 'git commit --no-verify' bypasses commit hooks."
+M3="Blocked: plain force-push can destroy remote history."
+M3V="Blocked: 'git push --no-verify' bypasses pre-push hooks."
+M5="Blocked: 'git worktree remove --force' discards uncommitted work unrecoverably."
+
+allowed() { # desc cmd
+  guard_run "$2" "$featrepo"
+  assert_exit "$1 allowed" 0 "$g_rc"
+}
+refused() { # desc message cmd
+  guard_run "$3" "$featrepo"
+  assert_exit "$1 refused" 2 "$g_rc"
+  assert_has "$1 says why" "$g_err" "$2"
+}
+
+allowed "C3.1 head -n then commit" 'head -n 5 x; git commit -m y'
+allowed "C3.2 rm -f then push" 'rm -f x && git push'
+allowed "C3.2 rm -f then worktree remove" 'rm -f x && git worktree remove wt'
+allowed "C3.3 flag named in a double-quoted message" 'git commit -m "explain the -n flag"'
+allowed "C3.3 flag named in a single-quoted message" "git commit -m 'explain the -n flag'"
+refused "C3.4 commit -anm" "$M1" 'git commit -anm x'
+refused "C3.4 commit -qn" "$M1" 'git commit -qn -m x'
+refused "C3.4 push -uf" "$M3" 'git push -uf origin b'
+allowed "C3.5 -m note" 'git commit -m note'
+allowed "C3.5 -mnote" 'git commit -mnote'
+allowed "C3.6 head -n and commit on two lines" $'head -n 5 x\ngit commit -m y'
+refused "C3.6 backslash-newline before --no-verify" "$M1" $'git commit \\\n--no-verify -m y'
+refused "C3.7 env A=1 git commit -n" "$M1" 'env A=1 git commit -n -m y'
+refused "C3.7 /usr/bin/git push -f" "$M3" '/usr/bin/git push -f'
+refused "C3.7 command git commit -n" "$M1" 'command git commit -n'
+refused "C3.7 git -C dir commit -n" "$M1" 'git -C ../x commit -n -m y'
+refused "C3.7 git -c k=v push --force" "$M3" 'git -c k=v push --force'
+refused "C3.8 after then" "$M1" 'if true; then git commit -n -m y; fi'
+refused "C3.8 in parentheses" "$M3" '(git push -f)'
+refused "C3.8 in braces" "$M3" '{ git push -f; }'
+refused "C3.8 in a pipe" "$M1" 'echo y | git commit -n -m x'
+refused "C3.8 in the background" "$M3" 'git push -f &'
+refused "C3.9 lease on one push, -f on the next" "$M3" 'git push --force-with-lease origin a && git push -f origin b'
+refused "C3.10 commit --no-verif" "$M1" 'git commit --no-verif -m x'
+refused "C3.10 push --no-verif" "$M3V" 'git push --no-verif'
+heredoc=$'git commit -m "$(cat <<\'EOF\'\nsubject\n\nrun it with -n to see\nEOF\n)"'
+refused "C3.11 here-document message with -n" "$M1" "$heredoc"
+refused "C3.11 here-document message after head -n" "$M1" "head -n 5 x; $heredoc"
+
+# C3.12: a python3 first on PATH that breaks only the splitting call (it is
+# the one carrying the se-split argument) and passes every other call through.
+realpy=$(command -v python3)
+for how in 1 0; do
+  mkdir -p "$tmpdir/py$how"
+  cat > "$tmpdir/py$how/python3" <<EOF
+#!/bin/bash
+for a in "\$@"; do
+  if [ "\$a" = se-split ]; then : > "$tmpdir/py$how/hit"; exit $how; fi
+done
+exec "$realpy" "\$@"
+EOF
+  chmod +x "$tmpdir/py$how/python3"
+  oldpath=$PATH
+  PATH="$tmpdir/py$how:$PATH"
+  refused "C3.12 helper exit $how, no output: commit -n" "$M1" 'git commit -n'
+  refused "C3.12 helper exit $how, no output: whole-line check" "$M1" 'head -n 5 x; git commit -m y'
+  PATH=$oldpath
+  if [ -f "$tmpdir/py$how/hit" ]; then
+    ok "C3.12 helper stand-in (exit $how) was really called"
+  else
+    notok "C3.12 helper stand-in (exit $how) was really called"
+  fi
+done
+
+refused "C3.13 bash -lc" "$M1" "bash -lc 'git commit -n -m y'"
+refused "C3.13 bash -c holding sh -c" "$M3" "bash -c \"sh -c 'git push -f'\""
+refused "C3.13 eval" "$M1" 'eval git commit -n -m y'
+refused "C3.13 zsh -c" "$M1" "zsh -c 'git commit --no-verify'"
+# C3.14: the whole-line check wants a space or the end of the line after -n,
+# so the refusal is shown with "-n ;". The spelling "-n;" passed that check
+# before this change and still does.
+refused "C3.14 backtick" "$M1" 'echo `date` -n ; git commit -m y'
+allowed "C3.14 backtick, -n touching the semicolon, as before" 'echo `date` -n; git commit -m y'
+refused "C3.14 unbalanced quote" "$M1" 'echo "x -n ; git commit -m y'
+refused "C3.14 process substitution" "$M1" 'cat <(ls) -n ; git commit -m y'
+refused "C3.15 worktree remove --force" "$M5" 'git worktree remove --force wt'
+refused "C3.15 worktree remove -f" "$M5" 'git worktree remove -f wt'
+allowed "C3.15 rm --force after a push" 'git push origin b; rm -rf --force y'
+
+# Beyond the cases: quoting tricks, redirections, values that look like flags.
+refused "quoted flag" "$M1" 'git commit "-n"'
+refused "part-quoted flag" "$M1" "git commit -'n'"
+refused "quoted verb" "$M1" "git 'commit' -n"
+refused "ANSI-C quoted flag" "$M1" "git commit \$'-n'"
+refused "redirection before the flag" "$M1" 'git commit 2>&1 -n'
+refused "redirection before the verb" "$M3" 'git >log push -f'
+refused "comment ending in a backslash" "$M1" $'echo # \\\ngit commit -n'
+refused "script piped into a shell" "$M1" "echo 'git commit -n -m y' | bash"
+refused "variable as the command, flag group" "$M1" '$PAGER x; git commit -anm y'
+allowed "message starting with a dash" 'git commit -m "- tune function"'
+allowed "untracked-files=no" 'git commit -uno -m y'
+allowed "commit piped into head -n" 'git commit -m y | head -n 5'
+allowed "flag in a trailing comment" 'git commit -m y # not -n'
+
+# --- Looser than the old check only where the flag is another command's ------
+refused "C3.16 ssh" "$M1" "ssh h 'git commit -n -m y'"
+refused "C3.16 su -c" "$M3" "su -c 'git push -f'"
+refused "C3.16 trap" "$M1" "trap 'git commit -n -m y' EXIT"
+refused "C3.16 python3 -c" "$M1" "python3 -c \"os.system('git commit -n')\""
+allowed "C3.16 head -n before ssh with a clean commit" "head -n 5 x; ssh h 'git commit -m y'"
+allowed "C3.16 shell text is still split into its own commands" "bash -c 'rm -f x && git push'"
+refused "C3.16 flag after the quoted command, which ssh appends to it" "$M1" "ssh h 'git commit' -n"
+allowed "C3.16 flag of the command before a quoted git command" "head -n 5 x | ssh h 'git commit -m y'"
+refused "C3.16 flag after a double dash" "$M1" 'git commit -- -n'
+refused "C3.16 flag where a file name is due" "$M1" 'git commit -F -n'
+refused "C3.16 no-verify with a value" "$M1" 'git commit --no-verify=1'
+
+refused "C3.17 flag piped into xargs" "$M1" 'echo -n | xargs git commit'
+refused "C3.17 brace expansion" "$M1" 'head -n 5 x; git commit -{n,m} y'
+allowed "C3.17 message held in a variable" 'git commit -m "$msg"'
+allowed "C3.17 question mark in a message" 'rm -f x && git commit -m "why does this fail?"'
+allowed "C3.17 question mark in an attached message" 'rm -f x && git commit -m"why?" --message="what?"'
+
+for short in --f --fo --for --forc; do
+  refused "C3.18 worktree remove $short" "$M5" "git worktree remove $short wt"
+done
+
+refused "C3.7 flag in double quotes" "$M1" 'git commit "-n" -m y'
+refused "C3.7 flag part in single quotes" "$M1" "git commit -'n' -m y"
+refused "C3.7 verb in quotes" "$M1" "git 'commit' -n -m y"
+refused "C3.7 ANSI-C escaped flag" "$M1" "git commit \$'\\x2dn'"
+refused "C3.7 find -exec" "$M3" 'find . -exec git push -f \;'
+refused "C3.13 script piped into bash" "$M1" "echo 'git commit -n -m y' | bash"
+
+# --- Values the shell can still split, and programs that run their argument ---
+refused "C12.1 brace expansion as the value of -am" "$M1" 'git commit -am {x,--no-verify}'
+refused "C12.1 variable as the value of -am" "$M1" 'M="x --no-verify"; git commit -am $M'
+refused "C12.1 variable as the value of --message" "$M1" 'M="x --no-verify"; git commit --message $M'
+refused "C12.1 variable as the value of --author" "$M1" 'A="x --no-verify"; git commit --author $A -m y'
+refused "C12.1 variable as the value of push -o" "$M3" 'O="--force x"; git push -o $O'
+refused "C12.1 shell text taking a trailing argument as the value" "$M1" "bash -c 'git commit -m \$0' 'x --no-verify'"
+refused "C12.1 variable attached to -m" "$M1" 'M="x --no-verify"; git commit -m$M'
+refused "C12.1 glob as the value of -m" "$M1" 'head -n 5 x; git commit -m * '
+refused "C12.1 all arguments, which split inside quotes" "$M1" 'set -- x --no-verify; git commit -m "$@"'
+refused "C12.1 variable expanded into shell text" "$M1" 'M="x --no-verify"; bash -c "git commit -m \"$M\""'
+
+allowed "C12.2 message in a variable, alone" 'git commit -m "$msg"'
+allowed "C12.2 message in a variable after head -n" 'head -n 5 x; git commit -m "$msg"'
+allowed "C12.2 question mark in a quoted message" 'rm -f x && git commit -m "why does this fail?"'
+
+refused "C12.3 git command from a variable after a wrapper" "$M1" 'G="git commit"; timeout 60 $G --no-verify -m x'
+refused "C12.3 variable expanded into su -c" "$M1" 'G="git commit"; su -c "$G -n -m y"'
+
+refused "C12.4 ssh with a flag inside the message" "$M1" "ssh host git commit -m 'x --no-verify'"
+allowed "C12.4 ssh with a harmless message" "ssh host git commit -m 'fix the build'"
+allowed "C12.4 ssh's own -n is not the commit's" "ssh -n host git commit -m y"
+refused "C12.4 watch joins its arguments too" "$M1" "watch git commit -m 'x --no-verify'"
+
+allowed "C12.5 grep for a forced push" 'grep -rn "git push --force" skills/'
+allowed "C12.5 rg for a forced removal" "rg 'git worktree remove --force' ."
+allowed "C12.5 a note appended to a file" 'echo "never run git commit -n" >> notes.md'
+allowed "C12.5 log search" 'git log --grep="git push -f"'
+
+refused "C12.6 ssh" "$M1" "ssh h 'git commit -n -m y'"
+refused "C12.6 su -c" "$M3" "su -c 'git push -f'"
+refused "C12.6 trap" "$M1" "trap 'git commit -n -m y' EXIT"
+refused "C12.6 python3 -c" "$M1" "python3 -c \"os.system('git commit -n')\""
+
+# Beyond the cases: only a commit's message may hold a flag without being one.
+refused "flag text in a quoted --author value" "$M1" 'git commit --author "x --no-verify" -m y'
+refused "flag text in an attached --trailer value" "$M1" 'git commit --trailer="k: -n x" -m y'
+refused "flag text in a quoted push option" "$M3" 'git push -o "--force x" origin b'
+refused "flag text in a quoted path" "$M1" 'git commit -m y -- "a --no-verify"'
+refused "flag text in a variable set for the commit" "$M1" 'X="a -n b" git commit -m y'
+refused "flag text in a redirection target" "$M1" 'git commit -m y > "a -n b"'
+allowed "a harmless quoted author" 'head -n 5 x; git commit --author "Jo <j@x.dev>" -m y'
+allowed "the wrapper's own -n" 'nice -n 5 git commit -m y'
+
+refused "an alias defined on the line" "$M1" $'alias gc=\'git commit\'\ngc -n -m x'
+refused "an alias holding the flag" "$M1" $'alias -g NV=\'--no-verify\'\ngit commit NV -m x'
+refused "zsh =git" "$M1" '=git commit -n -m x'
+
+limits=$(awk '/^- / { n++ } n == 1' "$root/docs/status-and-limitations.md" | tr '\n' ' ' | tr -s ' ')
+assert_has "C12.7 the limits page names the programs that run their argument" "$limits" '`ssh`, `su`, `trap`, `python`'
+assert_has "C12.7 the limits page says other commands get the old reading alone" "$limits" 'that command alone'
+assert_has "C12.7 the limits page says what a splittable value does" "$limits" 'split or expand'
+assert_has "C12.7 the limits page names hooksPath as not caught" "$limits" 'core.hooksPath'
+case "$limits" in
+  *"as strictly as before"*) notok "C12.7 the limits page no longer says 'as strictly as before'" ;;
+  *) ok "C12.7 the limits page no longer says 'as strictly as before'" ;;
+esac
+
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

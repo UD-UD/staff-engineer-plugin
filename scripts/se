@@ -107,12 +107,23 @@
 #                     plan or an origin remote, or unless the plan's last
 #                     Handoff note is from today and points the right way
 #                     (`### Handoff → cloud, <date>`; `→ local` in the cloud).
-#                     Then it pushes, never forced, and prints the
-#                     `claude --cloud` command and the claude.ai route — or,
-#                     in the cloud, `se pickup`.
+#                     Then it pushes, never forced. Without --start it only
+#                     prints the `claude --cloud` command and the claude.ai
+#                     route — or, in the cloud, `se pickup`.
+#   handoff --start [--again]
+#                     after the push, start the cloud session and keep its
+#                     link with the branch. Waits at most SE_CLOUD_WAIT
+#                     seconds (default 60) for the address; prints the command
+#                     instead when it cannot start. While a link is kept a
+#                     second start is refused, unless --again is given.
 #   pickup            back at the desk: fetch the branch, fast-forward to the
-#                     cloud's commits, print its last Handoff note. Refuses
-#                     uncommitted work and diverged histories, moving nothing.
+#                     cloud's commits, print its last Handoff note. Also looks
+#                     at origin's claude/ branches for one that hands this
+#                     branch back. Refuses uncommitted work and diverged
+#                     histories, moving nothing. Prints the kept link. handoff,
+#                     pickup and teardown try a refused SSH connection to
+#                     github.com once more over https (SE_GITHUB_HTTPS names
+#                     another base than https://github.com/).
 #   codex             is the Codex CLI usable? Prints `codex: ready (<version>)`
 #                     and exits 0; `codex: not installed` or `codex: installed
 #                     but not logged in — run codex login` and exits 1. Needs
@@ -247,12 +258,15 @@ board_view() { # records [all]
   local repo="" epics=0 tasks=0 all=${2:-}
   local cols=() epic_of=() task_of=() notes=() ids=()
   local wave_card=() wave_n=() wave_done=() wave_all=() wave_title=()
+  local cloud_at=() cloud_on=()
   # Tabs are IFS white space, so `read` would swallow an empty field: split on a
   # separator that is not.
   while IFS=$sep read -r kind col epic task note id rest; do
     case "$kind" in
       META) repo=$col epics=$task tasks=$note ;;
       CARD) cols+=("$col") epic_of+=("$epic") task_of+=("$task") notes+=("$note") ids+=("$id") ;;
+      # A card's records follow it, so this one belongs to the last card read.
+      CLOUD) i=$((${#cols[@]} - 1)); cloud_at[$i]=$task cloud_on[$i]=$note ;;
       WAVE) wave_card+=("$col") wave_n+=("$epic") wave_done+=("$task") wave_all+=("$note") wave_title+=("$id") ;;
       OLDER) older=$col ;;
     esac
@@ -277,6 +291,7 @@ board_view() { # records [all]
     for ((i = 0; i < ${#cols[@]}; i++)); do
       [ "${cols[$i]}" = "${column%%:*}" ] && [ -n "${epic_of[$i]}" ] || continue
       board_row "${epic_of[$i]}${task_of[$i]:+ / ${task_of[$i]}}" "${notes[$i]}" "${ids[$i]}"
+      board_cloud_under "$i"
       [ "${column%%:*}" != "progress" ] || board_waves_under "${ids[$i]}"
     done
     if [ "${column%%:*}" = "done" ] && [ "$older" -gt 0 ]; then
@@ -299,8 +314,15 @@ board_view() { # records [all]
       *) words=${cols[$i]} ;;
     esac
     board_row "${task_of[$i]}" "$words${notes[$i]:+, ${notes[$i]}}" "${ids[$i]}"
+    board_cloud_under "$i"
     [ "${cols[$i]}" != "progress" ] || board_waves_under "${ids[$i]}"
   done
+}
+
+# A card's cloud session, under its row. Reads board_view's lists.
+board_cloud_under() { # card index
+  [ -n "${cloud_at[$1]:-}" ] || return 0
+  printf '      %s%s\n' "${cloud_on[$1]:+handed to the cloud ${cloud_on[$1]}  }" "${cloud_at[$1]}"
 }
 
 # A plan's waves are sub-cards of the card being built. Reads board_view's lists.
@@ -770,12 +792,74 @@ git_unprompted() { # git args, run in $root
     "$@" </dev/null
 }
 
+# git_unprompted for a command that talks to origin, with one more way in: when
+# the SSH connection or key for github.com is refused or unreachable, the same
+# command runs once more over https (never after GitHub's own "ERROR:" answer:
+# that identity was told no, and another saved credential must not be tried). The address is rewritten by -c, for that one
+# command: the remote is still `origin`, so git records origin/<branch> and the
+# upstream as usual, and nothing is saved. A rejected push is never run again.
+# LC_ALL=C: the decision, and the callers', read git's own words. Output (both
+# streams) is left in origin_out; after two failures it holds both reasons. An
+# https attempt that worked is said once per run, on stderr: call this directly,
+# not in $(...), or the once is forgotten.
+origin_out="" https_said=""
+origin_git() { # fetch|push args, run in $root
+  local out rc again url repo saved kind base_url push=""
+  out=$(export LC_ALL=C; git_unprompted "$@" 2>&1); rc=$?
+  [ "$1" != "push" ] || push=--push
+  url=$(git -C "$root" remote get-url ${push:+"$push"} origin 2>/dev/null)
+  case "$url" in
+    git@github.com:*)       repo=${url#git@github.com:} ;;
+    ssh://git@github.com/*) repo=${url#ssh://git@github.com/} ;;
+    *)                      repo="" ;;
+  esac
+  case "$out" in
+    *"[rejected]"*|*"[remote rejected]"*|*"fetch first"*|*"non-fast-forward"*) repo="" ;;
+    *"ERROR: Permission to"*|*"ERROR: Repository not found"*) repo="" ;;
+    *"Permission denied (publickey"*|*"Host key verification failed"*) ;;
+    *"Connection refused"*|*"Connection timed out"*|*"Operation timed out"*) ;;
+    *"Connection closed by"*|*"Connection reset by"*) ;;
+    *"Could not resolve hostname"*|*"No route to host"*|*"Network is unreachable"*) ;;
+    *) repo="" ;;
+  esac
+  if [ "$rc" -eq 0 ] || [ -z "$repo" ]; then
+    origin_out=$out
+    return "$rc"
+  fi
+  base_url=${SE_GITHUB_HTTPS:-https://github.com/}
+  again=(-c "url.$base_url.insteadOf=git@github.com:" -c "url.$base_url.insteadOf=ssh://git@github.com/")
+  # The SSH address may itself come from a rewrite in the owner's config (say
+  # https -> git@). The two rules above never see such a saved address, so name
+  # it whole: the longest match wins.
+  saved=""
+  [ -z "$push" ] || saved=$(git -C "$root" config --get remote.origin.pushurl 2>/dev/null)
+  [ -n "$saved" ] || saved=$(git -C "$root" config --get remote.origin.url 2>/dev/null)
+  if [ -n "$saved" ] && [ "$saved" != "$url" ]; then
+    for kind in insteadOf pushInsteadOf; do
+      again+=(-c "url.$base_url$repo.$kind=$saved")
+    done
+  fi
+  url=$out
+  out=$(export LC_ALL=C; git_unprompted "${again[@]}" "$@" 2>&1); rc=$?
+  origin_out=$out
+  if [ "$rc" -ne 0 ]; then
+    origin_out="over SSH:
+$url
+over https ($base_url):${out:+
+$out}"
+  elif [ -z "$https_said" ]; then
+    https_said=1
+    printf 'se: SSH to GitHub was refused, so origin was reached over https for this one command\n' >&2
+  fi
+  return "$rc"
+}
+
 # Only teardown judges "merged" against a fresh origin: a PR merged on GitHub
 # is invisible until origin/<base> is fetched, and the board must stay instant
 # and offline. Best effort, and only the base branch is fetched, so no local
 # branch or working tree moves.
 if [ "${1:-}" = "teardown" ] && git -C "$root" remote | grep -qFx origin; then
-  if ! git_unprompted fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base" >/dev/null 2>&1; then
+  if ! origin_git fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base"; then
     if git -C "$root" rev-parse --verify -q "origin/$base" >/dev/null 2>&1; then
       stale_ref="origin/$base"
     else
@@ -1453,7 +1537,8 @@ except Exception:
         [ -n "$next" ] || next="all done"
         hand=$(last_handoff "$plan")
         if [ "$(handoff_dir "$hand")" = "cloud" ]; then
-          anomalies+=("$b — handed to the cloud $(handoff_date "$hand") → \`se pickup\` when back")
+          kept=$(cloud_session_of "$b")
+          anomalies+=("$b — handed to the cloud $(handoff_date "$hand") → \`se pickup\` when back${kept:+ · $(cloud_url "$kept")}")
         fi
       elif [ -z "$will_td" ]; then
         anomalies+=("$b — no plan file in docs/plan/ → start one with /se:plan")
@@ -2544,6 +2629,9 @@ cmd_debt() {
 last_handoff() { # plan -> its last Handoff heading, or nothing
   grep -E '^### Handoff (→|->) (cloud|local)' "$1" 2>/dev/null | tail -1
 }
+handoff_count() { # plan -> how many Handoff headings it has
+  grep -cE '^### Handoff (→|->) (cloud|local)' "$1" 2>/dev/null
+}
 handoff_dir() { # heading -> cloud / local: the word right after the arrow, nothing else
   printf '%s' "$1" | sed -E -n 's/^### Handoff (→|->) (cloud|local)([^A-Za-z].*)?$/\2/p'
 }
@@ -2619,9 +2707,212 @@ authorship_warning() { # claude_authored output
   printf '%s\n' "$1" | sed 's/^/    /'
 }
 
+# The cloud session's link is kept with the branch, in the local git config:
+# never pushed, seen from every worktree, dropped when the branch is deleted.
+cloud_session_of() { git -C "$root" config "branch.$1.secloudsession" 2>/dev/null; } # branch -> id
+cloud_url() { printf 'https://claude.ai/code/%s' "$1"; }
+
+# `claude --cloud` needs a terminal, so python holds one for it and types
+# nothing into it. First line of the output: "started <id> [why it is worth a
+# warning]", "trust" (no link: it asked whether to trust the folder), "none"
+# (it exited without a link) or "running" (stopped at the limit, no link). The rest is what it printed, without escape sequences.
+claude_cloud() { # prompt
+  python3 -I - "$1" "${SE_CLOUD_WAIT:-60}" <<'PY'
+import fcntl, os, pty, re, select, signal, struct, sys, termios, time
+
+prompt, asked = sys.argv[1:3]
+limit = int(asked) if re.fullmatch("[0-9]{1,9}", asked) and int(asked) else 60
+GRACE = 5  # for claude to exit by itself once it has printed the address
+REST = 2  # for the rest of the trust dialog to arrive
+CURSOR = re.compile(r"\x1b\[[0-9]*[CG]")  # how claude puts space between words
+ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[0-~])")
+ADDRESS = re.compile(r"claude\.ai/code/(session_[A-Za-z0-9]+)")
+
+
+def clean(data):
+    text = CURSOR.sub(" ", data.decode("utf-8", "replace"))
+    text = ESCAPES.sub("", text)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text)
+    return re.sub(" {2,}", " ", text)
+
+
+def asks_trust(text):  # the dialog's own "Yes, I trust this folder", however spaced
+    return "itrustthisfolder" in "".join(text.split()).lower()
+
+
+pid, fd = pty.fork()
+if pid == 0:
+    try:
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 140, 0, 0))
+        os.execvp("claude", ["claude", "--cloud", prompt])
+    except OSError as error:
+        os.write(2, ("could not run claude: %s\n" % error.strerror).encode())
+    os._exit(127)
+
+out, status, closed = b"", None, False
+
+
+def pump(wait):  # read what there is, and notice the exit
+    global out, status, closed
+    if closed:
+        time.sleep(wait)
+    elif select.select([fd], [], [], wait)[0]:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:  # Linux says end of file this way
+            data = b""
+        closed = not data
+        out += data
+    if status is None:
+        done, code = os.waitpid(pid, os.WNOHANG)
+        if done:
+            status = code
+
+
+def stop():  # terminate, then kill, then reap: the whole process group
+    global status
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(pid, sig)
+        except OSError:
+            pass
+        end = time.monotonic() + 2
+        # Keep reading: a process can hang in its exit on unread terminal output.
+        while status is None and time.monotonic() < end:
+            pump(0.05)
+    os.close(fd)
+    if status is None:
+        status = os.waitpid(pid, 0)[1]
+
+
+def interrupted(number, frame):
+    sys.exit(128 + number)
+
+
+signal.signal(signal.SIGTERM, interrupted)
+signal.signal(signal.SIGHUP, interrupted)
+deadline = time.monotonic() + limit
+seen = asked_trust = stopped = False
+drain = None
+try:
+    while time.monotonic() < deadline:
+        pump(0.05)
+        if not seen and ADDRESS.search(clean(out[-8192:])):
+            seen = True
+            deadline = min(deadline, time.monotonic() + GRACE)
+        if not seen and not asked_trust and asks_trust(clean(out[-8192:])):
+            asked_trust = True
+            deadline = min(deadline, time.monotonic() + REST)
+        # The terminal can close a moment before the exit, and the exit can
+        # come before the last of the output is read: wait for both, the second
+        # only briefly (something claude left behind may hold the terminal).
+        if status is not None:
+            drain = drain or time.monotonic() + 0.5
+            if closed or time.monotonic() > drain:
+                break
+finally:
+    if status is None:
+        stopped = True
+        stop()
+
+text = clean(out)
+found = ADDRESS.search(text)
+if found:
+    why = ""
+    if stopped:
+        why = "claude did not exit by itself and was stopped"
+    elif os.WIFSIGNALED(status):
+        why = "claude was ended by signal %d" % os.WTERMSIG(status)
+    elif os.WEXITSTATUS(status):
+        why = "claude exited with status %d" % os.WEXITSTATUS(status)
+    first = "started %s %s" % (found.group(1), why)
+elif asks_trust(text):
+    first = "trust"
+else:
+    first = "running" if stopped else "none"
+sys.stdout.buffer.write((first.rstrip() + "\n" + text).encode("utf-8", "replace"))
+PY
+}
+
+# What the owner can paste when se has not started the cloud session.
+handoff_routes() { # repo prompt
+  printf 'Start it before you leave, in a terminal on this machine:\n  claude --cloud "%s"\n\n' "$2"
+  printf 'Or from your phone: claude.ai/code → %s, branch %s, and paste:\n  %s\n' "$1" "$branch" "$2"
+}
+
+# `handoff --start`, once the push is done: one start, never a second one.
+handoff_start() { # repo prompt
+  local result first said word id why line
+  # A clone that does not track the branch records no origin/<branch>, and
+  # claude then starts the cloud from the base branch.
+  if [ "$(git -C "$root" rev-parse -q --verify "refs/remotes/origin/$branch")" != "$(git -C "$root" rev-parse HEAD)" ]; then
+    printf '%s! the push is done, but the cloud session was not started: origin/%s is not recorded here as this commit, so the cloud would start from the base branch. Check the fetch setting (git config remote.origin.fetch).%s\n\n' "$C_YELLOW" "$branch" "$C_RESET"
+    handoff_routes "$1" "$2"
+    exit 1
+  fi
+  if ! command -v claude >/dev/null 2>&1; then
+    printf '%s! claude is not on PATH, so the cloud session was not started (the push is done).%s\n\n' "$C_YELLOW" "$C_RESET"
+    printf 'The cloud session starts from this commit.\n\n'
+    handoff_routes "$1" "$2"
+    exit 0
+  fi
+  printf 'starting the cloud session…\n'
+  result=$(cd "$root" && claude_cloud "$2")
+  first=${result%%$'\n'*}
+  said=${result#"$first"}
+  said=${said#$'\n'}
+  read -r word id why <<<"$first"
+  case "$word" in
+    started)
+      printf '%sthe cloud session for %s is running: %s%s\n' "$C_GREEN" "$branch" "$(cloud_url "$id")" "$C_RESET"
+      git -C "$root" config "branch.$branch.secloudsession" "$id" ||
+        printf '%s! the link could not be saved: keep the address above%s\n' "$C_YELLOW" "$C_RESET"
+      [ -z "$why" ] || printf '%s! %s%s\n' "$C_YELLOW" "$why" "$C_RESET"
+      ;;
+    none)
+      [ -z "$said" ] || printf 'claude said:\n%s\n' "$(printf '%s\n' "$said" | sed 's/^/  /')"
+      printf '%s! the cloud session was not started (the push is done).%s\n\n' "$C_YELLOW" "$C_RESET"
+      printf 'The cloud session starts from this commit.\n\n'
+      handoff_routes "$1" "$2"
+      ;;
+  esac
+  while IFS= read -r line; do
+    case "$line" in
+      *"is not on GitHub"*) printf '%s! %s%s\n' "$C_YELLOW" "$line" "$C_RESET" ;;
+    esac
+  done <<<"$said"
+  case "$word" in
+    started|none) exit 0 ;;
+    trust) handoff_refuse handoff "claude asked whether to trust this folder, so no cloud session was started (the push is done). Open claude in $root once and answer its question, then run se handoff --start again. It printed:" "$said" ;;
+  esac
+  handoff_refuse handoff "claude was still running with no session link, so it was stopped (the push is done). A session may exist: look at claude.ai/code before starting another. It printed:" "$said"
+}
+
+handoff_usage() {
+  echo "se handoff: usage: se handoff [--start [--again]]" >&2
+  exit 2
+}
+
 cmd_handoff() {
-  local branch plan want today hand rel short url repo prompt pushed
+  local branch plan want today hand rel short url repo prompt start="" again="" kept
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --start) start=1 ;;
+      --again) again=1 ;;
+      *) handoff_usage ;;
+    esac
+    shift
+  done
+  [ -z "$again" ] || [ -n "$start" ] || handoff_usage
+  [ -z "$start" ] || [ "${CLAUDE_CODE_REMOTE:-}" != "true" ] ||
+    handoff_refuse handoff "--start runs on your machine; this is already a cloud session, so run se handoff without it"
   handoff_preflight handoff
+  if [ -n "$start" ] && [ -z "$again" ]; then
+    kept=$(cloud_session_of "$branch")
+    [ -z "$kept" ] ||
+      handoff_refuse handoff "a cloud session was already started for $branch: $(cloud_url "$kept") — run se pickup first, or pass --again to start another"
+  fi
   today=$(date +%F)
   if [ "${CLAUDE_CODE_REMOTE:-}" = "true" ]; then want=local; else want=cloud; fi
   hand=$(last_handoff "$plan")
@@ -2639,16 +2930,16 @@ cmd_handoff() {
 
   # Full refspec: a bare `+name` would read as a force push, and a tag of the
   # same name could shadow the branch.
-  if ! pushed=$(git -C "$root" push -q -u origin "refs/heads/$branch:refs/heads/$branch" 2>&1); then
-    case "$pushed" in
+  if ! origin_git push -q -u origin "refs/heads/$branch:refs/heads/$branch"; then
+    case "$origin_out" in
       *"[rejected]"*|*"fetch first"*|*"non-fast-forward"*)
         if [ "$want" = "cloud" ]; then
-          handoff_refuse handoff "push rejected — origin/$branch has commits this checkout lacks; run se pickup first" "$pushed"
+          handoff_refuse handoff "push rejected — origin/$branch has commits this checkout lacks; run se pickup first" "$origin_out"
         fi
-        handoff_refuse handoff "push rejected — origin/$branch has newer commits; git pull --ff-only, then hand off again" "$pushed"
+        handoff_refuse handoff "push rejected — origin/$branch has newer commits; git pull --ff-only, then hand off again" "$origin_out"
         ;;
     esac
-    handoff_refuse handoff "push to origin failed — nothing was handed off:" "$pushed"
+    handoff_refuse handoff "push to origin failed — nothing was handed off:" "$origin_out"
   fi
   short=$(git -C "$root" rev-parse --short HEAD)
   printf '%spushed %s at %s to origin%s\n' "$C_GREEN" "$branch" "$short" "$C_RESET"
@@ -2662,46 +2953,117 @@ cmd_handoff() {
   url=$(git -C "$root" remote get-url origin)
   repo=$(printf '%s' "$url" | sed -E -n 's#^(git@|ssh://git@|https://)github\.com[:/]([^/]+/[^/]+)$#\2#p' | sed 's/\.git$//')
   [ -n "$repo" ] || repo="this repository"
-  prompt="Continue branch $branch. Stay on it and push only to it. Read $rel, its last '### Handoff → cloud' note first, then carry on with its TODO. Before you stop: add a note headed '### Handoff → local, YYYY-MM-DD' (that day) under '## Handoffs' at the end of that plan, with Done, Next, Open questions and Only in this conversation; commit, with no AI attribution of any kind; push this branch."
+  prompt="Continue branch $branch. If the checkout is on another branch, fetch $branch and switch to it first. Stay on it and push only to it. Read $rel, its last '### Handoff → cloud' note first, then carry on with its TODO. Before you stop: add a note headed '### Handoff → local, YYYY-MM-DD' (that day) under '## Handoffs' at the end of that plan, with Done, Next, Open questions and Only in this conversation; commit, with no AI attribution of any kind; push this branch."
+  [ -z "$start" ] || handoff_start "$repo" "$prompt"
   printf 'The cloud session starts from this commit.\n\n'
-  printf 'Start it before you leave, in a terminal on this machine:\n  claude --cloud "%s"\n\n' "$prompt"
-  printf 'Or from your phone: claude.ai/code → %s, branch %s, and paste:\n  %s\n' "$repo" "$branch" "$prompt"
+  handoff_routes "$repo" "$prompt"
   exit 0
 }
 
 cmd_pickup() {
-  local branch plan here there ahead_log behind_log fetched merged
+  local branch plan here there nothing="" moved=""
+  local rel ref name tip took="" candidates="" count=0 others="" notes kept
   [ "${CLAUDE_CODE_REMOTE:-}" != "true" ] ||
     handoff_refuse pickup "se pickup runs on your machine, once a cloud session has handed the branch back"
   handoff_preflight pickup
-  fetched=$(git -C "$root" fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1) ||
-    handoff_refuse pickup "could not fetch $branch from origin:" "$fetched"
+  kept=$(cloud_session_of "$branch")
+  [ -z "$kept" ] || printf 'cloud session: %s\n' "$(cloud_url "$kept")"
+  origin_git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch" ||
+    handoff_refuse pickup "could not fetch $branch from origin:" "$origin_out"
   here=$(git -C "$root" rev-parse HEAD)
   there=$(git -C "$root" rev-parse "refs/remotes/origin/$branch")
+  # "Nothing new" is said only after the second look, which may still find work.
   if [ "$here" = "$there" ]; then
-    printf '%snothing new on origin/%s%s\n' "$C_GREEN" "$branch" "$C_RESET"
+    nothing="nothing new on origin/$branch"
   elif git -C "$root" merge-base --is-ancestor "$here" "$there"; then
-    behind_log=$(git -C "$root" log --format='%h %s' "$here..$there")
-    # --no-overwrite-ignore: a file the cloud committed may exist here as an
-    # ignored, uncommitted local copy (private settings); git would replace it.
-    merged=$(git -C "$root" merge -q --ff-only --no-overwrite-ignore "$there" 2>&1) ||
-      handoff_refuse pickup "fast-forward to origin/$branch stopped, nothing changed. Usually the cloud committed a file this checkout keeps ignored: move it aside, then run se pickup again. Git said:" "$merged"
-    printf '%spicked up %d commit(s) from origin/%s:%s\n' "$C_GREEN" "$(printf '%s\n' "$behind_log" | grep -c .)" "$branch" "$C_RESET"
-    printf '%s\n' "$behind_log" | sed 's/^/  /'
-    authorship_warning "$(claude_authored "$here..$there")"
+    pickup_take "origin/$branch" "$there"
+    moved="more "
   elif git -C "$root" merge-base --is-ancestor "$there" "$here"; then
-    printf '%sthis checkout is ahead of origin/%s — nothing to pick up%s\n' "$C_GREEN" "$branch" "$C_RESET"
+    nothing="this checkout is ahead of origin/$branch — nothing to pick up"
   else
-    ahead_log=$(git -C "$root" log --format='%h %s' "$there..$here")
-    behind_log=$(git -C "$root" log --format='%h %s' "$here..$there")
-    handoff_refuse pickup "$branch and origin/$branch have diverged — both moved on, so nothing was changed. Combine them by hand (rebase or merge):" \
-      "$(printf 'here only:\n%s\non origin only:\n%s' "$(printf '%s\n' "$ahead_log" | sed 's/^/  /')" "$(printf '%s\n' "$behind_log" | sed 's/^/  /')")"
+    pickup_diverged "origin/$branch" "$there" "nothing was changed"
   fi
+
+  # The second look: a cloud session may have left its work on a branch of its
+  # own, named after the session's title. A hand-back note in its copy of this
+  # branch's plan that this checkout does not have yet is what ties it to this
+  # branch: an older note is carried by every branch cut since.
+  origin_git fetch -q --prune origin '+refs/heads/claude/*:refs/remotes/origin/claude/*' ||
+    handoff_refuse pickup "could not fetch the claude/ branches from origin:" "$origin_out"
+  here=$(git -C "$root" rev-parse HEAD)
+  rel=${plan#"$root"/}
+  notes=$(handoff_count "$plan")
+  while read -r ref; do
+    [ -n "$ref" ] || continue
+    tip=$(git -C "$root" rev-parse "$ref")
+    ! git -C "$root" merge-base --is-ancestor "$tip" "$here" || continue
+    name=${ref#refs/remotes/}
+    if [ "$(handoff_dir "$(last_handoff <(git -C "$root" show "$tip:$rel" 2>/dev/null))")" != "local" ] ||
+      [ "$(handoff_count <(git -C "$root" show "$tip:$rel" 2>/dev/null))" -le "$notes" ]; then
+      others="$others$name $tip
+"
+      continue
+    fi
+    if ! git -C "$root" merge-base --is-ancestor "$here" "$tip"; then
+      # A cloud session starts from the pushed commit. A branch that no longer
+      # holds it is left over from an earlier round.
+      git -C "$root" merge-base --is-ancestor "$there" "$tip" || continue
+      pickup_diverged "$name" "$tip" "nothing ${moved}was changed"
+    fi
+    count=$((count + 1))
+    took="$name $tip"
+    candidates="$candidates$name  $(git -C "$root" log -1 --format='%h %s' "$tip")
+"
+  done <<<"$(git -C "$root" for-each-ref --format='%(refname)' refs/remotes/origin/claude/)"
+
+  [ "$count" -le 1 ] ||
+    handoff_refuse pickup "more than one claude/ branch on origin hands $branch back, so nothing ${moved}was changed. Look at them, then take one with git merge --ff-only <branch>:" "${candidates%?}"
+  if [ "$count" -eq 1 ]; then
+    pickup_take "${took% *}" "${took##* }"
+  elif [ -n "$nothing" ]; then
+    printf '%s%s%s\n' "$C_GREEN" "$nothing" "$C_RESET"
+  fi
+  # Judged from where the checkout ends up, so the command offered still works.
+  here=$(git -C "$root" rev-parse HEAD)
+  while read -r name tip; do
+    [ -n "$name" ] && [ "$tip" != "$here" ] &&
+      git -C "$root" merge-base --is-ancestor "$here" "$tip" || continue
+    printf '%s! %s goes past this commit but was left alone: its plan carries no new hand-back note for %s. To take it by hand: git merge --ff-only %s%s\n' \
+      "$C_YELLOW" "$name" "$branch" "$name" "$C_RESET"
+  done <<<"$others"
+
   if [ -n "$(last_handoff "$plan")" ]; then
     printf '\n%sLast Handoff note (%s):%s\n' "$C_BOLD" "${plan#"$root"/}" "$C_RESET"
     handoff_note "$plan"
   fi
+  # The work is back, so the link is spent.
+  if [ -n "$kept" ] && [ "$(handoff_dir "$(last_handoff "$plan")")" = "local" ]; then
+    git -C "$root" config --unset "branch.$branch.secloudsession"
+  fi
   exit 0
+}
+
+# Fast-forward to <commit>, which holds HEAD, and say what came with it.
+pickup_take() { # name-on-origin commit
+  local from log merged
+  from=$(git -C "$root" rev-parse HEAD)
+  log=$(git -C "$root" log --format='%h %s' "$from..$2")
+  # --no-overwrite-ignore: a file the cloud committed may exist here as an
+  # ignored, uncommitted local copy (private settings); git would replace it.
+  merged=$(git -C "$root" merge -q --ff-only --no-overwrite-ignore "$2" 2>&1) ||
+    handoff_refuse pickup "fast-forward to $1 stopped, nothing ${moved}changed. Usually the cloud committed a file this checkout keeps ignored: move it aside, then run se pickup again. Git said:" "$merged"
+  printf '%spicked up %d commit(s) from %s:%s\n' "$C_GREEN" "$(printf '%s\n' "$log" | grep -c .)" "$1" "$C_RESET"
+  printf '%s\n' "$log" | sed 's/^/  /'
+  authorship_warning "$(claude_authored "$from..$2")"
+}
+
+pickup_diverged() { # name-on-origin commit what-was-changed
+  local ahead_log behind_log side=$1
+  [ "$1" != "origin/$branch" ] || side=origin
+  ahead_log=$(git -C "$root" log --format='%h %s' "$2..HEAD")
+  behind_log=$(git -C "$root" log --format='%h %s' "HEAD..$2")
+  handoff_refuse pickup "$branch and $1 have diverged — both moved on, so $3. Combine them by hand (rebase or merge):" \
+    "$(printf 'here only:\n%s\non %s only:\n%s' "$(printf '%s\n' "$ahead_log" | sed 's/^/  /')" "$side" "$(printf '%s\n' "$behind_log" | sed 's/^/  /')")"
 }
 
 cmd_decisions() {
@@ -3596,8 +3958,8 @@ board_prs_fetch() {
 }
 
 # One card's records, added to board_records' list: the card, its next step,
-# its waves and its last session. The two numbers in front sort them: the
-# card's place in the order, then the place it was found.
+# its waves, its cloud session and its last session. The two numbers in front
+# sort them: the card's place in the order, then the place it was found.
 board_block() { # epic task kind name by [branch]
   local n id pos="" k at="" newest="" w d a title
   n=$(board_id_n "$3" "$4")
@@ -3612,6 +3974,9 @@ board_block() { # epic task kind name by [branch]
     board_put "${pos:-999999}" "$(board_emit WAVE "$id" "$w" "$d" "$a" ${title:+"$title"})"
   done <<< "$card_waves"
   [ -n "${6:-}" ] || return 0
+  board_cloud "$6"
+  [ -z "$cloud_id" ] ||
+    board_put "${pos:-999999}" "$(board_emit CLOUD "$id" "$cloud_id" "$(cloud_url "$cloud_id")" "$cloud_day")"
   for ((k = 0; k < ${#branches[@]}; k++)); do [ "${branches[$k]}" != "$6" ] || at=$k; done
   [ -n "$at" ] || return 0
   for ((k = 0; k < ${#sess_id[@]}; k++)); do
@@ -3619,6 +3984,18 @@ board_block() { # epic task kind name by [branch]
     if [ -z "$newest" ] || [ "${sess_when[$k]}" -gt "${sess_when[$newest]}" ]; then newest=$k; fi
   done
   [ -z "$newest" ] || board_put "${pos:-999999}" "$(board_emit SESSION "$id" "${sess_id[$newest]}" "${paths[$at]}")"
+}
+
+# Sets cloud_id to the session kept with a branch, or empty, and cloud_day to
+# the hand-off date while the branch's plan still says the work is in the cloud.
+# Read from the project's own git config, and saved nowhere else.
+board_cloud() { # branch
+  local LC_ALL=C note
+  cloud_day=""
+  cloud_id=$(git -C "$main_checkout" config "branch.$1.secloudsession" 2>/dev/null)
+  [[ $cloud_id =~ ^session_[A-Za-z0-9]+$ ]] || { cloud_id=""; return 0; }
+  note=$(board_plan "$1" "$(board_checkout "$1")" | last_handoff -)
+  [ "$(handoff_dir "$note")" != "cloud" ] || cloud_day=$(handoff_date "$note")
 }
 
 board_put() { # place record
@@ -3632,6 +4009,7 @@ board_records() {
   local f epic title intent marked names lines i k n b task name by
   local epic_count=0 task_count=0 listed=" " claimed="" older=0 cards="" seq=0
   local prs gh_ok archived card_col card_note card_next_key card_next card_waves
+  local cloud_id cloud_day
 
   archived=$(board_archived)
   board_prs_fetch
@@ -3996,7 +4374,7 @@ board_card_records() { # records
     task=$(printf '%s' "$found_line" | cut -f4)
     name=${task:-$epic}
     printf '%s\n' "$found_line"
-    printf '%s\n' "$records" | awk -F'\t' -v id="$found_id" '($1 == "NEXT" || $1 == "SESSION") && $2 == id'
+    printf '%s\n' "$records" | awk -F'\t' -v id="$found_id" '($1 == "NEXT" || $1 == "SESSION" || $1 == "CLOUD") && $2 == id'
   else
     epic=$found_name task=""
     count=$(printf '%s\n' "$records" | awk -F'\t' -v e="$epic" '$1 == "CARD" && $3 == e { n++ } END { print n + 0 }')
@@ -4141,6 +4519,7 @@ board_card_view() { # card records
     $1 == "TITLE" { title = $2 }
     $1 == "NEXT" { key = $3; step = $4 }
     $1 == "SESSION" { sid = $3; spath = $4 }
+    $1 == "CLOUD" { cloud_at = $4; cloud_on = $5 }
     $1 == "PLAIN" && $2 != "" { plain[++nl] = $2 }
     $1 == "IDEA" && $2 != "" { idea[++ni] = $2 }
     $1 == "TASK" { tasks[++nk] = $2 "  " $3 "  " $4 ($5 != "" ? "  " $5 : "") }
@@ -4170,6 +4549,7 @@ board_card_view() { # card records
         }
         print "resume: cd " spath " && claude --resume " sid
       }
+      if (cloud_at != "") print (cloud_on != "" ? "handed to the cloud " cloud_on "  " : "") cloud_at
       if (nl) { heading("IN PLAIN WORDS"); for (i = 1; i <= nl; i++) print "  " plain[i] }
       if (ni) { heading("IDEA"); for (i = 1; i <= ni; i++) print "  " idea[i] }
       if (nk) { heading("TASKS"); for (i = 1; i <= nk; i++) print "  " tasks[i] }
@@ -4522,7 +4902,7 @@ case "${1:-status}" in
   decisions) shift; cmd_decisions "$@"; exit $? ;;
   context)  cmd_context ;;
   plans)    cmd_plans ;;
-  handoff)  cmd_handoff ;;
+  handoff)  shift; cmd_handoff "$@" ;;
   pickup)   cmd_pickup ;;
   board)    shift; cmd_board "$@"; exit $? ;;
 esac
