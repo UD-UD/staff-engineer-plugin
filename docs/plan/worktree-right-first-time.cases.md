@@ -132,7 +132,7 @@ Each case is named, by its id, in the test that proves it.
 - C12.24 an absolute about or guards path that lands outside the checkout once made relative (a path starting with ..) is refused, as on macOS when the folder's letter case differs
 - C12.25 a guard reached through a linked folder that the branch added and then deleted still counts as removed
 - C12.26 the fd -E rule covers only the fd command itself, and the hook also lets through a glued -g'!x', find -not -iname, find -path X -prune and --exclude-dir
-- C12.27 facts check fails on a guard that was on the base branch and was removed there, on that branch or on any later one, and names the commit; a file or a text the base branch never had, has again, or dropped before the item was recorded stays a note
+- C12.27 facts check fails on a guard that was on the base branch and was removed there, on that branch or on any later one, and names the commit; a file or a text the base branch never had, or has again, stays a note (step 19 took out the date rule: when the removal was made no longer matters)
 - C12.28 facts guard --keep keeps the guards facts check does not fail (still in this checkout, or only ever in another worktree), drops the ones the branch removed or the base branch lost, also when run from a linked worktree whose main checkout still has the test, says what it dropped, and refuses to guess when a guard is missing and there is no base branch to compare with, and adds the named ones once; without it the list is replaced; the pr step uses it for a peer's still-guarded ruling
 - C12.29 se cases loads no code from the repository it checks or from PYTHONPATH
 - C12.30 se cases exits 2 on any list line under a step that is not a case line, with or without an id
@@ -193,3 +193,22 @@ Each case is named, by its id, in the test that proves it.
 - C18.17 a reviewer's line with a no-break space, a vertical tab or a form feed in a quoted word, followed by `; facts list`, is refused and the hook prints no error
 - C18.18 a git listing that fails counts as tracked, shown by one test for the project's own index and one for the board checkout's
 - C18.19 the owner's own items staged but never committed in the board's checkout still count as their own: `facts check` on a branch that deleted their guard test exits 2, not 0
+
+## Step 19
+
+- C19.1 `facts check` fails on a guard the base branch once had and no longer has, whatever the date of the commit that removed it: a removal dated before the day the item was recorded, merged by fast-forward, fails on the base branch and on a later branch, and the commit is named
+- C19.2 a test the base branch dropped long ago and that only another worktree has written again under the same name passes in that worktree, fails on any other branch as lost on the base branch, and is a note again once the base branch has it
+- C19.3 `facts guard --keep` drops a guard the base branch lost by a commit dated before the item, as `facts check` fails it, and says what it dropped
+- C19.4 a guard reached through a linked folder (`tests` a link to `real`, the guard `tests/t.sh`) that the base branch lost fails as lost on the base branch and names the commit, as the same guard written `real/t.sh` does
+
+## Step 20
+
+- C20.1 `facts check` runs no command named in the git config of a bare-repository shape (`HEAD`, `objects`, `refs`, `config`) that came with the repository inside the knowledge folder: it exits 2 and compares nothing
+- C20.2 the same when the shape sits in `.se` itself, beside the knowledge folder
+- C20.3 the same with a git too old to know `safe.bareRepository`: git is not asked from inside a folder that holds a `HEAD` entry
+- C20.4 every git call facts makes carries `-c safe.bareRepository=explicit`
+- C20.5 in a partial clone that left the file contents out, a text guard the base branch lost still fails `facts check`: facts never stops git from fetching what it lacks
+- C20.6 a bare-repository shape shipped in an ordinary folder (`src/HEAD`, `src/objects`, `src/refs`) does not hide the owner's items: the hook still shows them for a file under that folder, and `facts check` run from inside it answers as from the top
+- C20.7 with a git too old to know that setting, the hook's read of a file under such a folder runs no command its `config` names: git is asked from the nearest folder that holds a `.git` entry
+- C20.8 the exit 2 line for a `HEAD` entry names it (`.se/HEAD` or `.se/knowledge/HEAD`) and does not say the folder holds the owner's items; with no item file in the folder `facts check` exits 0
+- C20.9 with `GIT_DIR` and `GIT_WORK_TREE` naming a repository whose work tree holds no `.git` entry, facts still works there: the owner named the repository, so git is asked from the current folder

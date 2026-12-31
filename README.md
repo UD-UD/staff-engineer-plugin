@@ -719,6 +719,18 @@ First draft, evolving fast. Honest edges:
   While the branch carries the folder, a sync stops, pushing nothing, when
   you changed one of the files it brought and the branch has moved on, or
   when it brings a file under the name of one of your own.
+- `facts check` fails on any guarding test the base branch once had and no
+  longer has, whenever the commit that removed it was made. So a test the
+  base branch dropped long ago, and that one worktree wrote again under the
+  same name, fails on every other branch until that worktree merges.
+- A cloned repository can ship a `HEAD` file inside `.se`, which gives the
+  folder the shape of a git repository of its own, with a configuration
+  that can name a command to run. When the knowledge folder holds items,
+  `facts check` then asks git nothing from inside it, stops with exit 2 and
+  names the file: take it out of git (`git rm`) and run the check again.
+- A guard reached through a linked folder is followed as the link stood
+  where the branch forked. One whose link the base branch removed together
+  with the test is only listed, not failed.
 - One folder is shared by every worktree, so an item confirmed during
   unfinished work is seen by every branch at once.
 - Reviewers are kept away from the knowledge base and the case lists by a

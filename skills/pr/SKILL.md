@@ -60,8 +60,10 @@ what was learned has been put to the user.
   either exits non-zero: this check or the next one.
 - No confirmed behaviour lost its test: run
   `"${CLAUDE_PLUGIN_ROOT}/scripts/facts" check`. Exit 2 is a broken store
-  file, or a knowledge folder that holds tracked files beside the user's own
-  items: fix the file it names, or show the user its line and stop. Exit 1
+  file, or a knowledge folder the check cannot take as the user's own
+  (tracked files beside the user's own items, or a `HEAD` file that came
+  with the repository): fix the file it names, or show the user its line
+  and stop. Exit 1
   means the branch removed a test that guards a confirmed behaviour. For
   each entry in `removed_guards`
   (`"${CLAUDE_PLUGIN_ROOT}/scripts/facts" check --json`), dispatch a new
@@ -81,6 +83,8 @@ what was learned has been put to the user.
   peer is asked: show the user each one with its commit. The ways forward
   are theirs: restore the test, point the behaviour at another test
   (`facts guard <id> --keep --guards ...`), or close it (`facts close`).
+  When a test of that name was written again in a worktree that has not
+  merged yet, merging that one clears it.
   If the check says nothing could be compared, run it again with
   `--base <base>`, and give `facts guard --keep` the same `--base`.
   - On `REMOVAL MAKES SENSE` (for every removed guard of that behaviour),
