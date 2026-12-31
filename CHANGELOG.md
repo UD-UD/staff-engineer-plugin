@@ -73,7 +73,8 @@ release first.
   once per file. Nothing is added to session start, and nothing is shown
   from a knowledge folder that git tracks, in the project or on the board's
   `se-board` branch: it came with the repository. `facts about` prints
-  nothing from such a folder either, and `facts check` compares nothing.
+  nothing from such a folder either, and `facts check` compares nothing,
+  or stops with exit 2 when the folder also holds items of your own.
 - `se cases`: exits 1 when a case in `docs/plan/<branch>.cases.md` is not
   named on a line the branch added to a test file, and 2 on a list line
   under a step that is not a case. A file under `docs/` or a build service's

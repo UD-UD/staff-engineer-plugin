@@ -171,3 +171,25 @@ Each case is named, by its id, in the test that proves it.
 - C15.1 the plan skill says a card's idea is the objective, and that the grill round still runs and asks only what the idea leaves open
 - C15.2 the plan skill still names all of: the plain-words opening, the files and test plan sections, a title on every wave, and the cases file
 - C15.3 the plan skill does not call the status view the board where it says which list shows a draft
+
+## Step 18
+
+- C18.1 a knowledge folder the project tracks under a name that only folds to `.se` (a long s, `.ſe/knowledge`) counts as tracked: the hook shows nothing from the store and `facts about` prints its not-shown line
+- C18.2 the same holds with `GIT_LITERAL_PATHSPECS=1` and with `GIT_NOGLOB_PATHSPECS=1` set
+- C18.3 a tracked dot-folder of another name with a `knowledge` folder in it (`.github/knowledge/x.md`) does not turn the store off
+- C18.4 `.se` tracked as a submodule entry, and a plainly tracked `.SE/knowledge`, still count as tracked
+- C18.5 `facts check` exits 2 with one plain line and compares nothing when the board's branch carries a knowledge file and the store also holds an item of the owner's own that git does not track
+- C18.6 the same when the project itself tracks the knowledge folder and an untracked item is added to it
+- C18.7 a store whose every item file git tracks still gets the not-shown line and exit 0 from `facts check`
+- C18.8 a branch that deleted a guard test, checked while one planted file sits on the board's branch, exits 2 and not 0
+- C18.9 untracked files that are not items (the hook's seen records, a dot file, a file not ending .md) do not count as the owner's own items
+- C18.10 `facts check --json` in the mixed case prints no report and exits 2
+- C18.11 a reviewer's shell line handed to a shell or to eval that opens with an assignment is refused when it runs facts or se cases: `bash -c 'X=1 facts list'`, `eval 'X=1 facts list'`, `sh -c "A=1 B=2 se cases"`; also when only `;`, `&` or `|` stands between the commands, with no space: `bash -c 'X=1;facts'`, `eval 'ls;facts'`
+- C18.12 a reviewer's line with an assignment whose value has a space is still allowed when nothing in it runs facts or se cases: `bash -c 'X=1 ls'`, `X='a b' ls`, `MSG='two words' git log`
+- C18.13 a knowledge folder that is a git checkout of its own (a `.git` inside it, as a removed submodule leaves behind) counts as tracked: the hook shows nothing from it
+- C18.14 `facts check` on a branch that deleted a guard test exits 1 under each of `GIT_ICASE_PATHSPECS=1`, `GIT_GLOB_PATHSPECS=1`, `GIT_NOGLOB_PATHSPECS=1` and `GIT_LITERAL_PATHSPECS=1`, and with glob and noglob both set
+- C18.15 the exit 2 line names the tracked path that made the folder not the owner's (`.se/notes.txt` in the project, `.se/knowledge/planted.md` for the board's branch), and says that git could not list its files when that is why
+- C18.16 a reviewer's line whose opening assignment takes its value from a command substitution with a space in it is refused when it runs facts or se cases (`X=$(echo 1) facts list`, the same inside `bash -c`, the backtick form), and `X=$(echo 1) ls` is still allowed
+- C18.17 a reviewer's line with a no-break space, a vertical tab or a form feed in a quoted word, followed by `; facts list`, is refused and the hook prints no error
+- C18.18 a git listing that fails counts as tracked, shown by one test for the project's own index and one for the board checkout's
+- C18.19 the owner's own items staged but never committed in the board's checkout still count as their own: `facts check` on a branch that deleted their guard test exits 2, not 0

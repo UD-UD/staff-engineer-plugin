@@ -696,7 +696,18 @@ First draft, evolving fast. Honest edges:
   `.se/`, or adding it as a submodule, therefore turns the hook off for that
   project, `facts about` prints nothing from it and `facts check` compares
   nothing. The other `facts` commands still read such a folder when you run
-  them yourself.
+  them yourself. A name that differs from `.se` only by letter case counts
+  too, on any file system (`.SE`, or one written with a long s), and so
+  does a knowledge folder that is a git checkout of its own.
+- Once such a folder also holds an item of your own that no commit holds,
+  `facts check` stops with exit 2, names the tracked path, and the `pr`
+  skill opens no pull request: otherwise one tracked file would switch off
+  the check on tests that guard your own items. Take that path out of git
+  (`git rm -r --cached <path>`, or as the next point describes for the
+  board's branch) and run it again.
+- A commit you pull that tracks a file under the exact name of one of your
+  items replaces yours without a word, as git overwrites ignored files.
+  It takes someone who knows the item's name.
 - The same holds when the `se-board` branch carries a `knowledge` folder,
   which only happens when someone pushed one there: `se board sync` says so
   in one line and nothing from the folder is shown. To use the folder again,
@@ -714,7 +725,11 @@ First draft, evolving fast. Honest edges:
   hook that refuses the read, and refuses `facts` and `se cases`, plus an
   instruction. The hook sees only a shell command's text, so a broad
   command (`cat docs/plan/*.md`, a search of the whole repo) can still
-  reach a case list, and so can a script that runs `facts` for them. A
+  reach a case list, and so can a script that runs `facts` for them. It
+  errs towards refusing: a line that sets a variable to text that reads
+  like running `facts` (`MSG='see facts' git log`) is refused too. It is
+  a backstop against a reviewer reading too much, not a wall: a line built
+  to get round it can (`X=$(a; b) facts list`). A
   reviewer of se itself cannot run `facts` by hand; it runs the tests.
 - `se cases` never counts a file under `docs/` or in a build service's own
   folder (`.github/`, `.gitlab/`, `.circleci/`, `.buildkite/`). Otherwise it

@@ -60,8 +60,10 @@ what was learned has been put to the user.
   either exits non-zero: this check or the next one.
 - No confirmed behaviour lost its test: run
   `"${CLAUDE_PLUGIN_ROOT}/scripts/facts" check`. Exit 2 is a broken store
-  file; fix the file it names. Exit 1 means the branch removed a test that
-  guards a confirmed behaviour. For each entry in `removed_guards`
+  file, or a knowledge folder that holds tracked files beside the user's own
+  items: fix the file it names, or show the user its line and stop. Exit 1
+  means the branch removed a test that guards a confirmed behaviour. For
+  each entry in `removed_guards`
   (`"${CLAUDE_PLUGIN_ROOT}/scripts/facts" check --json`), dispatch a new
   `peer` agent, never the agent that reviewed the branch, with exactly four
   inputs: the behaviour (its id and claim), its evidence, the removed guard
