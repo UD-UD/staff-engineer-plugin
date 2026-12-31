@@ -793,12 +793,16 @@ git_unprompted() { # git args, run in $root
 }
 
 # git_unprompted for a command that talks to origin, with one more way in: when
-# the SSH connection to github.com is refused or unreachable, the same command
-# runs once more over https. The address is rewritten by -c, for that one
+# the SSH connection or key for github.com is refused or unreachable, the same
+# command runs once more over https (never after GitHub's own "ERROR:" answer:
+# that identity was told no, and another saved credential must not be tried). The address is rewritten by -c, for that one
 # command: the remote is still `origin`, so git records origin/<branch> and the
 # upstream as usual, and nothing is saved. A rejected push is never run again.
 # LC_ALL=C: the decision, and the callers', read git's own words. Output (both
-# streams) comes back on stdout; after two failures it holds both reasons.
+# streams) is left in origin_out; after two failures it holds both reasons. An
+# https attempt that worked is said once per run, on stderr: call this directly,
+# not in $(...), or the once is forgotten.
+origin_out="" https_said=""
 origin_git() { # fetch|push args, run in $root
   local out rc again url repo saved kind base_url push=""
   out=$(export LC_ALL=C; git_unprompted "$@" 2>&1); rc=$?
@@ -811,11 +815,15 @@ origin_git() { # fetch|push args, run in $root
   esac
   case "$out" in
     *"[rejected]"*|*"[remote rejected]"*|*"fetch first"*|*"non-fast-forward"*) repo="" ;;
-    *"Could not read from remote repository"*|*"Permission denied (publickey"*) ;;
+    *"ERROR: Permission to"*|*"ERROR: Repository not found"*) repo="" ;;
+    *"Permission denied (publickey"*|*"Host key verification failed"*) ;;
+    *"Connection refused"*|*"Connection timed out"*|*"Operation timed out"*) ;;
+    *"Connection closed by"*|*"Connection reset by"*) ;;
+    *"Could not resolve hostname"*|*"No route to host"*|*"Network is unreachable"*) ;;
     *) repo="" ;;
   esac
   if [ "$rc" -eq 0 ] || [ -z "$repo" ]; then
-    [ -z "$out" ] || printf '%s\n' "$out"
+    origin_out=$out
     return "$rc"
   fi
   base_url=${SE_GITHUB_HTTPS:-https://github.com/}
@@ -833,10 +841,16 @@ origin_git() { # fetch|push args, run in $root
   fi
   url=$out
   out=$(export LC_ALL=C; git_unprompted "${again[@]}" "$@" 2>&1); rc=$?
+  origin_out=$out
   if [ "$rc" -ne 0 ]; then
-    printf 'over SSH:\n%s\nover https (%s):\n' "$url" "$base_url"
+    origin_out="over SSH:
+$url
+over https ($base_url):${out:+
+$out}"
+  elif [ -z "$https_said" ]; then
+    https_said=1
+    printf 'se: SSH to GitHub was refused, so origin was reached over https for this one command\n' >&2
   fi
-  [ -z "$out" ] || printf '%s\n' "$out"
   return "$rc"
 }
 
@@ -845,7 +859,7 @@ origin_git() { # fetch|push args, run in $root
 # and offline. Best effort, and only the base branch is fetched, so no local
 # branch or working tree moves.
 if [ "${1:-}" = "teardown" ] && git -C "$root" remote | grep -qFx origin; then
-  if ! origin_git fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base" >/dev/null 2>&1; then
+  if ! origin_git fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base"; then
     if git -C "$root" rev-parse --verify -q "origin/$base" >/dev/null 2>&1; then
       stale_ref="origin/$base"
     else
@@ -2881,7 +2895,7 @@ handoff_usage() {
 }
 
 cmd_handoff() {
-  local branch plan want today hand rel short url repo prompt pushed start="" again="" kept
+  local branch plan want today hand rel short url repo prompt start="" again="" kept
   while [ $# -gt 0 ]; do
     case "$1" in
       --start) start=1 ;;
@@ -2916,16 +2930,16 @@ cmd_handoff() {
 
   # Full refspec: a bare `+name` would read as a force push, and a tag of the
   # same name could shadow the branch.
-  if ! pushed=$(origin_git push -q -u origin "refs/heads/$branch:refs/heads/$branch"); then
-    case "$pushed" in
+  if ! origin_git push -q -u origin "refs/heads/$branch:refs/heads/$branch"; then
+    case "$origin_out" in
       *"[rejected]"*|*"fetch first"*|*"non-fast-forward"*)
         if [ "$want" = "cloud" ]; then
-          handoff_refuse handoff "push rejected — origin/$branch has commits this checkout lacks; run se pickup first" "$pushed"
+          handoff_refuse handoff "push rejected — origin/$branch has commits this checkout lacks; run se pickup first" "$origin_out"
         fi
-        handoff_refuse handoff "push rejected — origin/$branch has newer commits; git pull --ff-only, then hand off again" "$pushed"
+        handoff_refuse handoff "push rejected — origin/$branch has newer commits; git pull --ff-only, then hand off again" "$origin_out"
         ;;
     esac
-    handoff_refuse handoff "push to origin failed — nothing was handed off:" "$pushed"
+    handoff_refuse handoff "push to origin failed — nothing was handed off:" "$origin_out"
   fi
   short=$(git -C "$root" rev-parse --short HEAD)
   printf '%spushed %s at %s to origin%s\n' "$C_GREEN" "$branch" "$short" "$C_RESET"
@@ -2947,15 +2961,15 @@ cmd_handoff() {
 }
 
 cmd_pickup() {
-  local branch plan here there fetched nothing="" moved=""
+  local branch plan here there nothing="" moved=""
   local rel ref name tip took="" candidates="" count=0 others="" notes kept
   [ "${CLAUDE_CODE_REMOTE:-}" != "true" ] ||
     handoff_refuse pickup "se pickup runs on your machine, once a cloud session has handed the branch back"
   handoff_preflight pickup
   kept=$(cloud_session_of "$branch")
   [ -z "$kept" ] || printf 'cloud session: %s\n' "$(cloud_url "$kept")"
-  fetched=$(origin_git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch") ||
-    handoff_refuse pickup "could not fetch $branch from origin:" "$fetched"
+  origin_git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch" ||
+    handoff_refuse pickup "could not fetch $branch from origin:" "$origin_out"
   here=$(git -C "$root" rev-parse HEAD)
   there=$(git -C "$root" rev-parse "refs/remotes/origin/$branch")
   # "Nothing new" is said only after the second look, which may still find work.
@@ -2974,8 +2988,8 @@ cmd_pickup() {
   # own, named after the session's title. A hand-back note in its copy of this
   # branch's plan that this checkout does not have yet is what ties it to this
   # branch: an older note is carried by every branch cut since.
-  fetched=$(origin_git fetch -q --prune origin '+refs/heads/claude/*:refs/remotes/origin/claude/*') ||
-    handoff_refuse pickup "could not fetch the claude/ branches from origin:" "$fetched"
+  origin_git fetch -q --prune origin '+refs/heads/claude/*:refs/remotes/origin/claude/*' ||
+    handoff_refuse pickup "could not fetch the claude/ branches from origin:" "$origin_out"
   here=$(git -C "$root" rev-parse HEAD)
   rel=${plan#"$root"/}
   notes=$(handoff_count "$plan")
@@ -4505,6 +4519,7 @@ board_card_view() { # card records
     $1 == "TITLE" { title = $2 }
     $1 == "NEXT" { key = $3; step = $4 }
     $1 == "SESSION" { sid = $3; spath = $4 }
+    $1 == "CLOUD" { cloud_at = $4; cloud_on = $5 }
     $1 == "PLAIN" && $2 != "" { plain[++nl] = $2 }
     $1 == "IDEA" && $2 != "" { idea[++ni] = $2 }
     $1 == "TASK" { tasks[++nk] = $2 "  " $3 "  " $4 ($5 != "" ? "  " $5 : "") }
@@ -4534,6 +4549,7 @@ board_card_view() { # card records
         }
         print "resume: cd " spath " && claude --resume " sid
       }
+      if (cloud_at != "") print (cloud_on != "" ? "handed to the cloud " cloud_on "  " : "") cloud_at
       if (nl) { heading("IN PLAIN WORDS"); for (i = 1; i <= nl; i++) print "  " plain[i] }
       if (ni) { heading("IDEA"); for (i = 1; i <= ni; i++) print "  " idea[i] }
       if (nk) { heading("TASKS"); for (i = 1; i <= nk; i++) print "  " tasks[i] }

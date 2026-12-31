@@ -120,11 +120,12 @@ Handoff note in it stands in for the conversation.
 3. **While you are away,** a desk session that can read cloud sessions checks
    on it every 30 minutes and runs `se pickup` when it has finished. These
    checks stop when the Claude window closes.
-4. **Back at the desk:** `se pickup` in the branch's worktree fast-forwards
-   to the cloud's commits, also from a `claude/…` branch of the cloud's own,
-   and prints its note. It refuses, moving nothing, when you have uncommitted
-   work, both sides moved on, or two such branches hand back. Meanwhile the
-   board marks the branch "handed to the cloud" and shows the link.
+4. **Back at the desk:** `se pickup` in the branch's worktree fast-forwards to
+   the cloud's commits, also from a `claude/…` branch of the cloud's own, and
+   prints its note. It refuses, moving nothing, when you have uncommitted work
+   or both sides moved on. Two such branches are refused too; a fast-forward
+   to `origin/<branch>` already made stands. Meanwhile the board marks the
+   branch "handed to the cloud" and shows the link.
 
 If SSH to github.com is refused, `se` tries once more over https. This is
 for GitHub only and uses whatever credential the machine has saved.

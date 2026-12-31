@@ -964,5 +964,95 @@ assert_contains "C11.3 another question: says a session may exist" "$out" "A ses
 assert_not_contains "C11.3 another question: says nothing about trust" "$out" "trust this folder"
 assert_eq "C11.3 another question: nothing was typed" "" "$(cat "$rec/typed" 2>/dev/null)"
 
+# --- which failures get the second attempt, and saying so (step 13) -----------
+# says <name> <message>: an ssh that fails with that one line, as ssh (or, for
+# an ERROR: line, GitHub itself) words it. Sets $says.
+says() {
+  says="$tmpdir/says-$1.sh"
+  printf '%s\n' "$2" > "$says.msg"
+  cat > "$says" <<EOF
+#!/bin/sh
+printf 'call\n' >> "$sshlog"
+cat "$says.msg" >&2
+exit 255
+EOF
+  chmod +x "$says"
+}
+used="se: SSH to GitHub was refused, so origin was reached over https for this one command"
+used_lines() { printf '%s\n' "$out" | grep -cxF "$used"; }
+
+for answer in 'ERROR: Permission to acme/widgets.git denied to deploy-key.' 'ERROR: Repository not found.'; do
+  denied=$((${denied:-0} + 1))
+  fix "c13-denied$denied"
+  says denied "$answer"
+  run "$says" "$httpbase" handoff
+  assert_eq "C13.1 $answer: handoff exits 1" 1 "$rc"
+  assert_contains "C13.1 $answer: the reason is shown" "$out" "$answer"
+  assert_eq "C13.1 $answer: one SSH attempt" 1 "$(ssh_calls)"
+  assert_eq "C13.1 $answer: the https stand-in is never contacted" 0 "$(http_requests)"
+  assert_not_contains "C13.1 $answer: no second attempt is reported" "$out" "over https"
+  run "$says" "$standin" handoff
+  assert_eq "C13.1 $answer: not pushed through an https that would work" "" "$(ref_in "$bare" refs/heads/feat)"
+done
+
+n=0
+for answer in \
+  'git@github.com: Permission denied (publickey).' \
+  'git@github.com: Permission denied (publickey,password).' \
+  'ssh: connect to host github.com port 22: Connection refused' \
+  'ssh: connect to host github.com port 22: Connection timed out' \
+  'ssh: connect to host github.com port 22: Operation timed out' \
+  'ssh: Could not resolve hostname github.com: nodename nor servname provided, or not known' \
+  'ssh: connect to host github.com port 22: No route to host' \
+  'ssh: connect to host github.com port 22: Network is unreachable' \
+  'Host key verification failed.' \
+  'Connection closed by 140.82.112.3 port 22' \
+  'kex_exchange_identification: read: Connection reset by peer' \
+  'Connection reset by 140.82.112.3 port 22'; do
+  n=$((n + 1))
+  fix "c13-again$n"
+  says "again$n" "$answer"
+  run "$says" "$standin" handoff
+  assert_eq "C13.2 $answer: exits 0" 0 "$rc"
+  assert_eq "C13.2 $answer: the second attempt reached the stand-in" "$(head_of)" "$(ref_in "$bare" refs/heads/feat)"
+done
+
+fix c13-said-handoff
+run "$refuse" "$standin" handoff
+assert_eq "C13.3 handoff over https says so in one line" 1 "$(used_lines)"
+fix c13-quiet-handoff
+run "$serve" "$httpbase" handoff
+assert_eq "C13.3 handoff over working SSH exits 0" 0 "$rc"
+assert_not_contains "C13.3 handoff over working SSH says nothing of https" "$out" "https for this one command"
+
+fix c13-said-pickup
+git -C "$desk" push -q "$bare" feat 2>/dev/null
+elsewhere feat
+run "$refuse" "$standin" pickup
+assert_eq "C13.3 pickup over https exits 0" 0 "$rc"
+assert_eq "C13.3 pickup, two fetches over https, says so in one line" 1 "$(used_lines)"
+fix c13-said-second
+git -C "$desk" push -q "$bare" feat 2>/dev/null
+run "$once" "$standin" pickup
+assert_eq "C13.3 pickup with only the second fetch over https exits 0" 0 "$rc"
+assert_eq "C13.3 and says so in one line" 1 "$(used_lines)"
+fix c13-quiet-pickup
+git -C "$desk" push -q "$bare" feat 2>/dev/null
+run "$serve" "$httpbase" pickup
+assert_eq "C13.3 pickup over working SSH exits 0" 0 "$rc"
+assert_not_contains "C13.3 pickup over working SSH says nothing of https" "$out" "https for this one command"
+
+merged c13-said-teardown
+run "$refuse" "$standin" teardown feat-t
+assert_eq "C13.3 teardown over https exits 0" 0 "$rc"
+assert_eq "C13.3 teardown over https says so in one line" 1 "$(used_lines)"
+merged c13-quiet-teardown
+run "$serve" "$httpbase" teardown feat-t
+assert_eq "C13.3 teardown over working SSH exits 0" 0 "$rc"
+assert_not_contains "C13.3 teardown over working SSH says nothing of https" "$out" "https for this one command"
+merged c13-failed-teardown
+run "$refuse" "file://$tmpdir/c13-failed-teardown/nothing/" teardown feat-t
+assert_not_contains "C13.3 both ways failing: https is not said to have worked" "$out" "https for this one command"
+
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -204,5 +204,12 @@ has "C11.5 the page says a new folder gets the trust question first" "$page_text
 has "C11.5 the page says se does not answer it and what the owner does" "$page_text" \
   "\`se\` does not answer it, so the first hand-off from a fresh clone needs you to open Claude there once."
 
+# --- C13.5 ------------------------------------------------------------------
+
+has "C13.5 the README says two claude/ branches leave the first fast-forward standing" "$desk" \
+  "Two such branches are refused too; a fast-forward to \`origin/<branch>\` already made stands."
+lacks "C13.5 the README no longer says pickup moves nothing for two such branches" "$desk" \
+  "or two such branches hand back"
+
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

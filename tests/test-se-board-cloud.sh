@@ -359,5 +359,18 @@ assert_not_contains "C10.8 the se-board branch holds no session" "$history" "ses
 assert_not_contains "C10.8 nor any address of one" "$history" "claude.ai"
 assert_contains "C10.8 the board still shows it after the sync" "$(board "$shed")" "session_Dated123"
 
+# --- one card in the terminal (step 13) --------------------------------------
+card() { board "$shed" card "$(id_of "$1")"; }
+dated_card=$(card dated)
+assert_eq "C13.4 se board card shows the hand-off date and the address" \
+  "handed to the cloud 2026-12-29  https://claude.ai/code/session_Dated123" \
+  "$(printf '%s\n' "$dated_card" | grep 'claude\.ai')"
+assert_eq "C13.4 se board card shows the address alone when undated" \
+  "https://claude.ai/code/session_Back456" "$(card back | grep 'claude\.ai')"
+plain_card=$(card plain)
+assert_contains "C13.4 the card without a session is shown" "$plain_card" "garden / plain"
+assert_not_contains "C13.4 and says nothing of being handed to the cloud" "$plain_card" "handed to the cloud"
+assert_not_contains "C13.4 nor any address" "$plain_card" "claude.ai"
+
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
