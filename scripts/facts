@@ -28,7 +28,8 @@ USAGE = """usage: facts <verb> ...
             [--by owner|peer]        (--keep leaves in place the guards check does not fail)
   facts check [--base <ref>] [--json]
   facts hook                         (reads a PreToolUse JSON on stdin)
-Exit 0 ok, 1 a check failed, 2 usage or a broken store."""
+Exit 0 ok, 1 a check failed, 2 usage, a broken store, or a check that cannot tell which items
+are yours."""
 
 
 class Stop(Exception):
@@ -45,11 +46,18 @@ def warn(message):
 
 # ---- where things are
 
+# git refuses some of these together with the flags passed here, and a refused call reads
+# as "the branch never had it"
+PATHSPEC_VARS = ("GIT_LITERAL_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+                 "GIT_ICASE_PATHSPECS", "GIT_GLOB_PATHSPECS")
+
+
 def git(root, *args):
     import subprocess
+    env = {k: v for k, v in os.environ.items() if k not in PATHSPEC_VARS}
     try:
         done = subprocess.run(["git", "-C", root] + list(args), stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL)
+                              stderr=subprocess.DEVNULL, env=env)
     except OSError:
         return None
     return done.stdout if done.returncode == 0 else None
@@ -209,12 +217,14 @@ def store_names(store):
         return []
 
 
+def item_names(store):
+    return [n for n in store_names(store) if not n.startswith(".") and n.endswith(".md")]
+
+
 def load(store):
     """All readable items, sorted by id, and one message per broken file."""
     items, broken = [], []
-    for name in store_names(store):
-        if name.startswith(".") or not name.endswith(".md"):
-            continue
+    for name in item_names(store):
         path = os.path.join(store, name)
         try:
             items.append(read_item(path))
@@ -571,6 +581,8 @@ def cmd_list(place, args):
 
 NOT_SHOWN = ("nothing is shown from a knowledge folder that git tracks, "
              "because it came with the repository")
+MIXED = ("nothing was checked: %s, so the knowledge folder is not taken as yours, "
+         "yet it holds items of your own%s")
 
 
 def cmd_about(place, args):
@@ -759,7 +771,11 @@ def replaced_files(root, item):
 def cmd_check(place, args):
     report = {k: [] for k in ("removed_guards", "lost_on_base", "not_on_branch", "touched",
                               "stale_about", "replaced_decisions", "unguarded")}
-    if shipped(place):  # a claim that came with the repository fails nothing
+    why = shipped(place)
+    if why:  # a claim that came with the repository fails nothing
+        # but it must not switch off the check of the owner's own items
+        if own_items(place.store):
+            raise Stop(MIXED % why)
         warn(NOT_SHOWN)
         if args.json:
             emit(report)
@@ -927,6 +943,22 @@ SHELL = re.compile(r"(ba|z|da|k|a)?sh|fish")
 PYTHON = re.compile(r"(python|pypy)[0-9.]*")
 
 
+def is_open(value):
+    """Whether a $( or a backtick in the value is not closed yet."""
+    return bool(value.count("`") % 2) or ("$(" in value and value.count("(") > value.count(")"))
+
+
+def drop_value(value, rest):
+    """Takes from rest the words that finish an assignment's $( ) or backticks, split at its
+    spaces. Nothing is taken when none closes it: it was quoted text."""
+    if is_open(value):
+        for n, (typed, _) in enumerate(rest):
+            value += " " + typed
+            if not is_open(value):
+                del rest[:n + 1]
+                return
+
+
 def prints_hidden(words):
     """True when one command is facts, or se cases: each prints what a reviewer is kept from."""
     rest = [(w, w.strip("'\"(){}`;")) for w in words]
@@ -934,7 +966,14 @@ def prints_hidden(words):
     while rest:
         typed, word = rest.pop(0)
         name = os.path.basename(word).casefold()
-        if not word or re.match(r"\w+=", word):
+        assigned = re.match(r"\w+=", word)
+        if not word or assigned:
+            # a line handed to a shell or to eval may open with an assignment; only the
+            # characters the lexer splits on, or a word would be read again for ever
+            if re.search(r"[ \t\r\n;&|]", word) and runs_hidden(word):
+                return True
+            if assigned:
+                drop_value(typed, rest)
             continue
         if word.startswith(("-", "+")):
             # the rest is that code's, or that module's; command -v only looks a name up
@@ -945,7 +984,7 @@ def prints_hidden(words):
                 rest.pop(0)
         elif skip:
             skip -= 1
-        elif re.search(r"\s", word):  # the line a shell was handed with -c
+        elif re.search(r"[ \t\r\n;&|]", word):  # the line a shell was handed with -c
             return runs_hidden(word)
         elif name in RUNNERS:
             takes, front, skip = RUNNERS[name], name, int(name == "timeout")  # its duration
@@ -1125,29 +1164,66 @@ def checkout_at(folder):
     return place if place.in_git else None
 
 
+def tracks(path):
+    """The reason tracked() and shipped() give for a path git tracks: why, and what to do."""
+    # whoever pushed the file chose its name, and the line it goes into must stay one line
+    path = "".join(c if c.isprintable() else "?" for c in path)
+    return ("git tracks %s" % path,
+            ". Take %s out of git (see the README), then run this again" % path)
+
+
+UNLISTED = ("git could not list the files it tracks", "")
+
+
 @functools.lru_cache(maxsize=None)
 def tracked(main):
-    """Whether git tracks the store: then it came with the repository, and what it says
-    is not its owner's word. Unknown counts as tracked."""
-    # .se itself, as a submodule is tracked there and not below; any case, as on a file
-    # system that ignores case .SE is the same folder; and the magic read as magic,
-    # whatever GIT_LITERAL_PATHSPECS says
-    if git(main, "--no-literal-pathspecs", "ls-files", "-z", "--", ":(icase).se") != b"":
-        return True
+    """Why the store is not its owner's: git tracks it, so it came with the repository and
+    what it says is not the owner's word. None when git does not. Unknown counts as tracked."""
+    # Only the top's dot entries: .se itself, as a submodule is tracked there and not
+    # below, and what is in them. Names are folded here, as git's icase is ASCII only and
+    # a file system may make one folder of .se and .SE or .\u017fe.
+    listed = git(main, "--no-literal-pathspecs", "ls-files", "-z", "--",
+                 ":(glob).*", ":(glob).*/**")
+    if listed is None:
+        return UNLISTED
+    for path in map(os.fsdecode, listed.split(b"\0")):
+        if path.split("/")[0].casefold() == ".se":
+            return tracks(path)
     # .se as the board's own checkout has its own index, where what came from the
     # se-board branch is tracked. Names are folded here: git's icase is ASCII only.
     inner = os.path.join(main, ".se")
     if not os.path.lexists(os.path.join(inner, ".git")):
-        return False
+        return None
     paths = git(inner, "ls-files", "-z")
-    return paths is None or any(
-        os.fsdecode(p).split("/")[0].casefold() == "knowledge" for p in paths.split(b"\0"))
+    if paths is None:
+        return UNLISTED
+    for path in map(os.fsdecode, paths.split(b"\0")):
+        if path.split("/")[0].casefold() == "knowledge":
+            return tracks(".se/" + path)
+    return None
 
 
 def shipped(place):
-    """Whether the store's items are not to be passed on as the owner's word. A store
+    """Why the store's items are not to be passed on as the owner's word, or None. A store
     FACTS_DIR names (place.main is None) is the user's own choice."""
-    return bool(place.main) and os.path.isdir(place.store) and tracked(place.main)
+    if not place.main or not os.path.isdir(place.store):
+        return None
+    why = tracked(place.main)
+    # a removed submodule can leave its checkout behind, which no index around it lists
+    if not why and os.path.lexists(os.path.join(place.store, ".git")):
+        why = (".se/knowledge is a git checkout of its own",
+               ". Delete its .git and any item you did not write, then run this again")
+    return why
+
+
+def own_items(store):
+    """Whether the store holds an item file no commit holds, or cannot tell about."""
+    # Asked from inside the store: git then takes the folder's spelling from the disk and
+    # reads the checkout around it. Only a commit can have brought a file, so one merely
+    # staged is the owner's. What HEAD holds is taken away, because a list of the untracked
+    # leaves out all of a submodule that was never fetched.
+    held = git_paths(store, "ls-tree", "-r", "-z", "--name-only", "HEAD")
+    return bool(set(item_names(store)) - set(held))
 
 
 def item_paths(cwd, target):
