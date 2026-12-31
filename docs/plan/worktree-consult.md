@@ -297,11 +297,11 @@ Wave 0: Try what is still unknown
 
 Wave 1 (parallel): The runner and the ready check
 - [x] 2. `se consult` says which engines are ready, honours both off switches, and `se codex` is gone → verify: new checks fail first, then pass; no other `se` check changes
-- [ ] 3. The runner builds the copy, runs the chosen engine inside it under a time limit, keeps only the final answer, and fails loudly → verify: `tests/test-consult.sh` red first, then green
+- [x] 3. The runner builds the copy, runs the chosen engine inside it under a time limit, keeps only the final answer, and fails loudly → verify: `tests/test-consult.sh` red first, then green
 - [x] 4. The read-only plugin rejects edits and every shell command off the short list → verify: `tests/test-consult-plugin.sh` red first, then green
 
 Wave 2 (parallel): The skills consult Amp
-- [ ] 5. The review and pull request skills consult Amp first, fall back to the Claude reviewer, and use Codex only by name → verify: wording checks red first, then green
+- [x] 5. The review and pull request skills consult Amp first, fall back to the Claude reviewer, and use Codex only by name → verify: wording checks red first, then green
 - [x] 6. The plan, debug and sin-check skills offer Amp where they offered Codex → verify: wording checks red first, then green
 
 Wave 3: Docs and the decision
