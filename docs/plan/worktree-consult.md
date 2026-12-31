@@ -310,6 +310,6 @@ Wave 3: Docs and the decision
 
 Wave 4: Real runs and the whole suite
 - [x] 8. One real Amp review of this branch and one real Codex run, both through the runner → verify: exit code, time, and unchanged status and head recorded here for both, but not the findings, since reviewers read this file Done 2026-12-31 on this branch (21 files, about 3,500 lines added), both at the same time: Amp exit 0 in 594 seconds, Codex exit 0 in 113 seconds; head, status, index and every tracked file the same before and after; both copies deleted.
-- [ ] 9. Whole suite locally, `se cases`, `se decisions check` → verify: `bash tests/run.sh` with no failures
+- [x] 9. Whole suite locally, `se cases`, `se decisions check` → verify: `bash tests/run.sh` with no failures. Done 2026-12-31 on a Mac: 32 test files, no failures, every case named in a test, decision log ok.
 
 A release (version bump, tag) is its own step after the merge, on the owner's word.
