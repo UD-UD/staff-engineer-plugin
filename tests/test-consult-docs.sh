@@ -116,6 +116,8 @@ has "C7.2 the README says what is left out" "$consult" \
 has "C7.2 the README says where what Amp reads goes" "$consult" \
   "goes to Amp's servers as a private thread and uses Amp credits"
 has "C7.2 the README says how to ask for Codex" "$consult" 'Codex runs only when you ask for it by name'
+has "C7.2 the README says Codex can read outside its copy" "$consult" \
+  'Its sandbox stops writes, not reads, so it can also read files outside the copy; what it reads goes to OpenAI.'
 has "C7.2 the README shows the settings example" "$consult" '{ "env": { "SE_CONSULT": "off" } }'
 has "C7.2 the README says what SE_CONSULT does" "$consult" '`SE_CONSULT=off` turns both off'
 has "C7.2 the README says what SE_CODEX does" "$consult" '`SE_CODEX=off` turns only Codex off'

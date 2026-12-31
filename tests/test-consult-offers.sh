@@ -104,6 +104,8 @@ for pair in "plan:$p" "debug:$d"; do
   has "C6.5 $name: Codex needs its own ready check" "$text" 'scripts/se" consult codex` exits 0'
   has "C6.5 $name: Codex runs with --with codex" "$text" '`--with codex`'
   has "C6.5 $name: the user is told when Codex cannot run" "$text" "if it is off or not ready, tell them"
+  has "C6.5 $name: the user is told what Codex can read" "$text" \
+    "Say first that Codex can also read files outside the copy and that what it reads goes to OpenAI"
 done
 has "C6.5 plan: each keeps its own tag" "$p" 'tagged `[amp]` or `[codex]`, each keeping its own when both ran'
 has "C6.5 debug: each keeps its own tag" "$d" 'points keep their own tag, `[amp]` or `[codex]`'

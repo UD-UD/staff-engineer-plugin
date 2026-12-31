@@ -609,8 +609,10 @@ reads goes to Amp's servers as a private thread and uses Amp credits. A plugin
 in the copy refuses edits and any command off a short read-only list. No model
 is chosen or reported unless you name one.
 
-Codex runs only when you ask for it by name, in the same kind of copy. The
-settings go in `env` in your user or project settings:
+Codex runs only when you ask for it by name, in the same kind of copy. Its
+sandbox stops writes, not reads, so it can also read files outside the copy;
+what it reads goes to OpenAI. The settings go in `env` in your user or project
+settings:
 
 ```json
 { "env": { "SE_CONSULT": "off" } }

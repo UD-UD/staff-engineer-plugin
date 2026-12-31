@@ -286,8 +286,9 @@ A new entry replaces 2026-10-06 "Optional Codex second opinion via the CLI"
   owner's account on the owner's Mac.
 - **Every consult leaves a private thread** in the owner's Amp account
   holding what Amp read, and uses Amp credits.
-- **Codex in a copy sees less than before** (no ignored files). That is
-  intended.
+- **Codex is given less than before** (no ignored files in its copy). Its
+  sandbox stops writes, not reads, so it can still open files outside the copy;
+  the user is told so before each run.
 - **`se codex` disappears**: anything calling it breaks. The changelog says so.
 
 ## TODO
@@ -308,7 +309,7 @@ Wave 3: Docs and the decision
 - [x] 7. README, the limits page and the changelog say what is true now; the new decision entry replaces the Codex one → verify: `se decisions check` passes; no living doc names `se codex`
 
 Wave 4: Real runs and the whole suite
-- [ ] 8. One real Amp review of this branch and one real Codex run, both through the runner → verify: exit code, time, and unchanged status and head recorded here for both, but not the findings, since reviewers read this file
+- [x] 8. One real Amp review of this branch and one real Codex run, both through the runner → verify: exit code, time, and unchanged status and head recorded here for both, but not the findings, since reviewers read this file Done 2026-12-31 on this branch (21 files, about 3,500 lines added), both at the same time: Amp exit 0 in 594 seconds, Codex exit 0 in 113 seconds; head, status, index and every tracked file the same before and after; both copies deleted.
 - [ ] 9. Whole suite locally, `se cases`, `se decisions check` → verify: `bash tests/run.sh` with no failures
 
 A release (version bump, tag) is its own step after the merge, on the owner's word.

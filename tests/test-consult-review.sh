@@ -101,7 +101,8 @@ has "C5.5 off or not ready is told, nobody put in its place silently" "$codex" \
 has "C5.5 it runs through the runner" "$codex" \
   '`"${CLAUDE_PLUGIN_ROOT}/scripts/consult" review --with codex`'
 has "C5.5 its copy holds tracked files" "$codex" "its copy holds the repository's tracked files"
-has "C5.5 what goes where" "$codex" "they go to OpenAI"
+has "C5.5 it can read outside its copy, and what it reads goes to OpenAI" "$codex" \
+  "Its sandbox stops writes, not reads, so it can also read files outside the copy, and what it reads goes to OpenAI"
 has "C5.5 asked for as the reviewer it is the first review" "$codex" "it is the first review"
 has "C5.5 on top it is an addendum tagged codex" "$codex" 'an addendum, each finding tagged `[codex]`'
 has "C5.5 a duplicate is noted" "$codex" '"both found it"'

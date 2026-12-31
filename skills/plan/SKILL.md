@@ -166,8 +166,9 @@ plan and a copy of the repository's tracked files, which go to Amp's servers as
 a private thread)". The user may take either, both or neither; when it exits
 non-zero, say nothing about Amp. Codex is never offered: only when the user
 names it, after `"${CLAUDE_PLUGIN_ROOT}/scripts/se" consult codex` exits 0,
-consult with `--with codex`; if it is off or not ready, tell them. For a
-consult:
+consult with `--with codex`; if it is off or not ready, tell them. Say first that
+Codex can also read files outside the copy and that what it reads goes to
+OpenAI. For a consult:
 
 - Write the plan once to `scratchpad/consult-plan-input.md` in the repository
   the plan is about. Only that snapshot goes over: none of the session's

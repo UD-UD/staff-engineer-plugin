@@ -118,7 +118,8 @@ repository's tracked files, uncommitted edits included, plus new files git does
 not ignore, in a private thread on Amp's servers. If any of these hold secrets,
 say so in the offer. If it exits non-zero, say nothing about Amp. Codex is never
 offered: only when the user names it, after `"${CLAUDE_PLUGIN_ROOT}/scripts/se" consult codex` exits 0,
-add `--with codex`; if it is off or not ready, tell them.
+add `--with codex`; if it is off or not ready, tell them. Say first that Codex
+can also read files outside the copy and that what it reads goes to OpenAI.
 
 If the user accepts, or names Codex:
 

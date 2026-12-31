@@ -180,7 +180,9 @@ Only when the user names Codex; never offer it. Check
 `"${CLAUDE_PLUGIN_ROOT}/scripts/se" consult codex`. When it is off or not
 ready, tell the user which, and put nobody in its place silently. When ready,
 say that its copy holds the repository's tracked files (for uncommitted work,
-also new files git does not ignore) and that they go to OpenAI, then run
+also new files git does not ignore). Its sandbox stops writes, not reads, so it
+can also read files outside the copy, and what it reads goes to OpenAI: say that
+too. Then run
 `"${CLAUDE_PLUGIN_ROOT}/scripts/consult" review --with codex` with the same
 scope, run and checked as under "Consulting Amp"; a failure or a scope it
 cannot build is told to the user the same way.
