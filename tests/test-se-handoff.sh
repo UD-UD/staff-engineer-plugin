@@ -596,5 +596,317 @@ assert_eq "C4.13 HEAD has not moved" "$back" "$(head_of)"
 assert_contains "C4.13 named and left alone" "$out" "origin/$two goes past this commit but was left alone: its plan carries no new hand-back note for feat."
 assert_contains "C4.13 nothing was picked up" "$out" "nothing new on origin/feat"
 
+# --- handoff --start: the cloud session is started here ----------------------
+# A real `claude --cloud` creates a real cloud session, so no run below may
+# reach one: the stand-in is first on PATH from here on, and the suite stops if
+# it is not. The one case without any claude builds its own PATH.
+unset SE_CLOUD_WAIT
+stub="$tmpdir/stub"
+rec="$tmpdir/claude-rec"
+export SE_TEST_CLAUDE="$rec"
+mkdir -p "$stub"
+cat > "$stub/claude" <<'EOF'
+#!/bin/bash
+[ "${1:-}" != "agents" ] || exit 1
+if ! { [ -t 0 ] && [ -t 1 ]; }; then echo "stand-in: needs a terminal" >&2; exit 1; fi
+d=$SE_TEST_CLAUDE
+echo run >> "$d/runs"
+echo "$$" >> "$d/pids"
+echo "$#" > "$d/argc"
+printf '%s\n' "$@" > "$d/args"
+id=${SE_TEST_ID:-session_01AbCdEf23}
+link() {
+  printf '\033[?25l\033[1mCreated cloud session: %s\033[0m\r\n' "${SE_TEST_TITLE:-Cloud session startup trial}"
+  printf 'View: \033[36mhttps://claude.ai/code/%s?from=cli&m=0\033[39m\r\n' "$id"
+  printf 'Resume with: claude --teleport %s\r\n\033[?25h' "$id"
+}
+hang() { sleep 300 & echo "$!" >> "$d/pids"; wait; }
+ask() {
+  printf 'Do you trust this folder? (y/n) '
+  while :; do
+    if IFS= read -r -n1 c; then echo "got[$c]" >> "$d/typed"; else sleep 1; fi
+  done
+}
+case "${SE_TEST_MODE:-normal}" in
+  normal) link ;;
+  nolink) echo "Sessions are listed on the web." ;;
+  fail) echo "Error: you are not signed in" >&2; exit 1 ;;
+  ask) ask ;;
+  stubborn) trap '' TERM HUP INT; ask ;;
+  hang) link; hang ;;
+  linkfail) link; exit 3 ;;
+  late) link; exec </dev/null >/dev/null 2>&1; sleep 1 ;;
+  notgithub)
+    link
+    printf 'Branch feat is not on GitHub, so the cloud session starts from its own commit, which origin/main has (e29e26d5a56b).\r\n' ;;
+esac
+EOF
+chmod +x "$stub/claude"
+PATH="$stub:$PATH"
+export PATH
+[ "$(command -v claude)" = "$stub/claude" ] || { echo "not ok - the stand-in claude is not first on PATH"; exit 1; }
+
+esc=$(printf '\033')
+cr=$(printf '\r')
+url=https://claude.ai/code/session_01AbCdEf23
+claude_reset() { rm -rf "$rec"; mkdir -p "$rec"; unset SE_TEST_MODE SE_TEST_ID SE_TEST_TITLE; }
+runs() { if [ -f "$rec/runs" ]; then grep -c . "$rec/runs"; else echo 0; fi; }
+kept() { git -C "$desk" config "branch.${1:-feat}.secloudsession"; }
+keep() { git -C "$desk" config branch.feat.secloudsession "$1"; }
+begin() { claude_reset; fix "$1"; }
+start() { run "$serve" "$httpbase" handoff --start "$@"; }
+left_running() { # -> the stand-in's processes still alive after a moment
+  local p i alive
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    alive=""
+    for p in $(cat "$rec/pids" 2>/dev/null); do
+      ! kill -0 "$p" 2>/dev/null || alive="$alive $p"
+    done
+    [ -n "$alive" ] || break
+    sleep 0.2
+  done
+  printf '%s' "$alive"
+}
+under() { [ "$1" -lt "$2" ] && echo yes || echo "no: ${1}s"; }
+
+begin c51
+start
+assert_eq "C5.1 --start exits 0" 0 "$rc"
+assert_eq "C5.1 the stand-in ran once, with a terminal on both ends" 1 "$(runs)"
+assert_eq "C5.1 the id is kept with the branch" session_01AbCdEf23 "$(kept)"
+assert_contains "C5.1 says the session is running" "$out" "the cloud session for feat is running: $url"
+assert_eq "C5.1 the branch was pushed" "$(head_of)" "$(ref_in "$bare" refs/heads/feat)"
+assert_not_contains "C5.1 no command to paste" "$out" 'claude --cloud "'
+assert_not_contains "C5.1 no warning for a clean exit" "$out" "claude exited"
+assert_not_contains "C5.1 no stopped warning for a clean exit" "$out" "was stopped"
+
+assert_eq "C5.2 two arguments" 2 "$(cat "$rec/argc")"
+assert_eq "C5.2 the first is --cloud" --cloud "$(sed -n 1p "$rec/args")"
+prompt=$(sed -n 2p "$rec/args")
+assert_contains "C5.2 the prompt names the branch and says to switch to it" "$prompt" "Continue branch feat. If the checkout is on another branch, fetch feat and switch to it first. Stay on it and push only to it."
+assert_contains "C5.2 the prompt names the plan" "$prompt" "Read docs/plan/feat.md, its last '### Handoff → cloud' note first"
+assert_contains "C5.2 the prompt arrived whole, to its end" "$prompt" "commit, with no AI attribution of any kind; push this branch."
+
+begin c51w
+SE_CLOUD_WAIT=abc start
+assert_eq "C5.1 a SE_CLOUD_WAIT that is no number falls back" session_01AbCdEf23 "$(kept)"
+begin c51l
+SE_TEST_MODE=late start
+assert_eq "C5.1 terminal closed before the exit: exits 0" 0 "$rc"
+assert_eq "C5.1 terminal closed before the exit: kept" session_01AbCdEf23 "$(kept)"
+assert_not_contains "C5.1 terminal closed before the exit: waited for, not stopped" "$out" "was stopped"
+
+n=0
+for args in "--strat" "--again" "--start now" "feat"; do
+  n=$((n + 1))
+  begin "c53-$n"
+  # shellcheck disable=SC2086
+  run "$serve" "$httpbase" handoff $args
+  assert_eq "C5.3 '$args' exits 2" 2 "$rc"
+  assert_contains "C5.3 '$args' prints the usage" "$out" "se handoff: usage: se handoff [--start [--again]]"
+  assert_eq "C5.3 '$args' pushed nothing" "" "$(ref_in "$bare" refs/heads/feat)"
+  assert_eq "C5.3 '$args' ran no claude" 0 "$(runs)"
+done
+
+begin c54
+printf '\n### Handoff → local, %s\n**Next:** back\n' "$today" >> "$desk/docs/plan/feat.md"
+git -C "$desk" commit -q -am "note back"
+CLAUDE_CODE_REMOTE=true start
+assert_eq "C5.4 refused in a cloud session" 1 "$rc"
+assert_contains "C5.4 says why" "$out" "se handoff: --start runs on your machine"
+assert_eq "C5.4 nothing was pushed" "" "$(ref_in "$bare" refs/heads/feat)"
+assert_eq "C5.4 the stand-in was not run" 0 "$(runs)"
+unset CLAUDE_CODE_REMOTE
+
+begin c55
+keep session_old111
+start
+assert_eq "C5.5 a kept link refuses --start" 1 "$rc"
+assert_contains "C5.5 names the link" "$out" "https://claude.ai/code/session_old111"
+assert_contains "C5.5 says what to do" "$out" "run se pickup first, or pass --again"
+assert_eq "C5.5 the stand-in was never run" 0 "$(runs)"
+assert_eq "C5.5 nothing was pushed" "" "$(ref_in "$bare" refs/heads/feat)"
+assert_eq "C5.5 the old link stays" session_old111 "$(kept)"
+start --again
+assert_eq "C5.5 --again exits 0" 0 "$rc"
+assert_eq "C5.5 --again runs the stand-in" 1 "$(runs)"
+assert_eq "C5.5 --again keeps the new id" session_01AbCdEf23 "$(kept)"
+
+for mode in nolink fail ask; do
+  begin "c56-$mode"
+  keep session_old111
+  SE_TEST_MODE=$mode SE_CLOUD_WAIT=2 start --again
+  assert_eq "C5.6 $mode: the stand-in ran" 1 "$(runs)"
+  assert_eq "C5.6 $mode: the earlier link is left in place" session_old111 "$(kept)"
+done
+
+# A PATH with the machine's tools and no claude anywhere on it.
+bare_bin="$tmpdir/no-claude-bin"
+mkdir -p "$bare_bin"
+ln -sf /bin/* /usr/bin/* "$bare_bin/" 2>/dev/null
+rm -f "$bare_bin/claude" "$bare_bin/git" "$bare_bin/python3"
+ln -s "$realgit" "$bare_bin/git"
+ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$bare_bin/python3"
+begin c57
+if PATH="$bare_bin" /bin/bash -c 'command -v claude' >/dev/null 2>&1; then
+  notok "C5.7 a PATH with no claude could not be built; not run"
+else
+  ok "C5.7 the PATH holds no claude, stand-in or real"
+  out=$(cd "$desk" && PATH="$bare_bin" GIT_SSH_COMMAND="$serve" SE_GITHUB_HTTPS="$httpbase" SE_TEST_SSHROOT="$gh" \
+    perl -e 'alarm 30; exec @ARGV' "$se" handoff --start 2>&1 <&-); rc=$?
+  assert_eq "C5.7 no claude: exits 0" 0 "$rc"
+  assert_eq "C5.7 no claude: the push is done" "$(head_of)" "$(ref_in "$bare" refs/heads/feat)"
+  assert_contains "C5.7 no claude: says so" "$out" "claude is not on PATH, so the cloud session was not started (the push is done)."
+  assert_contains "C5.7 no claude: prints the command" "$out" 'claude --cloud "Continue branch feat.'
+  assert_contains "C5.7 no claude: prints the phone route" "$out" "Or from your phone: claude.ai/code → acme/widgets, branch feat, and paste:"
+  assert_eq "C5.7 no claude: nothing is kept" "" "$(kept)"
+  assert_eq "C5.7 no claude: the stand-in was not run either" 0 "$(runs)"
+fi
+
+begin c58
+SE_TEST_MODE=fail start
+assert_eq "C5.8 exits 0" 0 "$rc"
+assert_contains "C5.8 shows what claude said" "$out" "Error: you are not signed in"
+assert_contains "C5.8 says it was not started" "$out" "the cloud session was not started (the push is done)."
+assert_contains "C5.8 prints the command" "$out" 'claude --cloud "Continue branch feat.'
+assert_contains "C5.8 prints the phone route" "$out" "Or from your phone: claude.ai/code → acme/widgets"
+assert_eq "C5.8 nothing is kept" "" "$(kept)"
+
+begin c59
+git -C "$desk" branch -q -m feat session_fix
+git -C "$desk" mv docs/plan/feat.md docs/plan/session_fix.md
+git -C "$desk" commit -q -m rename
+SE_TEST_TITLE="Fix session_fix and session_zzz999" start
+assert_eq "C5.9 exits 0" 0 "$rc"
+assert_eq "C5.9 the kept value is the id in the address, not one from the title or branch" session_01AbCdEf23 "$(kept session_fix)"
+
+begin c510
+SE_TEST_ID=session_01VbYc5a7hHvEh2Pqyx3AdV5 start
+assert_eq "C5.10 exactly session_<id>: no query, CR or escape bytes" session_01VbYc5a7hHvEh2Pqyx3AdV5 "$(kept)"
+assert_not_contains "C5.10 the printed address has no query" "$out" "?from=cli"
+assert_not_contains "C5.10 no escape bytes are printed" "$out" "$esc"
+assert_not_contains "C5.10 no carriage return is printed" "$out" "$cr"
+
+for mode in ask stubborn; do
+  begin "c511-$mode"
+  began=$SECONDS
+  SE_TEST_MODE=$mode SE_CLOUD_WAIT=2 start
+  took=$((SECONDS - began))
+  assert_eq "C5.11 $mode: exits 1" 1 "$rc"
+  assert_eq "C5.11 $mode: stops at the limit (under 15s)" yes "$(under "$took" 15)"
+  assert_contains "C5.11 $mode: prints what was asked" "$out" "Do you trust this folder? (y/n)"
+  assert_contains "C5.11 $mode: says a session may exist" "$out" "A session may exist: look at claude.ai/code before starting another."
+  assert_eq "C5.11 $mode: nothing was typed" no "$([ -e "$rec/typed" ] && echo yes || echo no)"
+  assert_eq "C5.11 $mode: no link is kept" "" "$(kept)"
+  assert_eq "C5.11 $mode: the stand-in was started" 1 "$(runs)"
+  assert_eq "C5.11 $mode: no process is left" "" "$(left_running)"
+  assert_not_contains "C5.11 $mode: no command for a second start" "$out" 'claude --cloud "'
+done
+
+begin c512
+began=$SECONDS
+SE_TEST_MODE=hang SE_CLOUD_WAIT=30 start
+took=$((SECONDS - began))
+assert_eq "C5.12 link then hang: exits 0" 0 "$rc"
+assert_eq "C5.12 does not wait out the limit (under 15s)" yes "$(under "$took" 15)"
+assert_eq "C5.12 the link is kept" session_01AbCdEf23 "$(kept)"
+assert_contains "C5.12 the link is printed" "$out" "$url"
+assert_contains "C5.12 warns that claude was stopped" "$out" "claude did not exit by itself and was stopped"
+assert_eq "C5.12 the stand-in and its child are stopped" "" "$(left_running)"
+
+begin c512f
+SE_TEST_MODE=linkfail start
+assert_eq "C5.12 link then failing exit: exits 0" 0 "$rc"
+assert_eq "C5.12 link then failing exit: kept" session_01AbCdEf23 "$(kept)"
+assert_contains "C5.12 link then failing exit: warns" "$out" "claude exited with status 3"
+
+begin c513
+SE_TEST_MODE=notgithub start
+assert_eq "C5.13 exits 0" 0 "$rc"
+assert_contains "C5.13 the line is repeated as a warning" "$out" "! Branch feat is not on GitHub, so the cloud session starts from its own commit"
+assert_eq "C5.13 the link is still kept" session_01AbCdEf23 "$(kept)"
+
+begin c514
+single="$tmpdir/c514/single"
+git clone -q --single-branch -b main "$bare" "$single" 2>/dev/null
+git -C "$single" checkout -q -b feat
+mkdir -p "$single/docs/plan"
+cp "$desk/docs/plan/feat.md" "$single/docs/plan/feat.md"
+git -C "$single" add -A && git -C "$single" commit -q -m plan
+git -C "$single" remote set-url origin git@github.com:acme/widgets.git
+desk=$single
+start
+assert_eq "C5.14 the push succeeds" "$(head_of)" "$(ref_in "$bare" refs/heads/feat)"
+assert_eq "C5.14 origin/feat is not recorded here" "" "$(ref_in "$desk" refs/remotes/origin/feat)"
+assert_eq "C5.14 exits 1" 1 "$rc"
+assert_contains "C5.14 says the push is done and nothing was started" "$out" "the push is done, but the cloud session was not started: origin/feat is not recorded here as this commit"
+assert_contains "C5.14 prints the command" "$out" 'claude --cloud "Continue branch feat.'
+assert_contains "C5.14 prints the phone route" "$out" "Or from your phone: claude.ai/code → acme/widgets"
+assert_eq "C5.14 the stand-in was never run" 0 "$(runs)"
+assert_eq "C5.14 nothing is kept" "" "$(kept)"
+
+begin c515
+board() { run "$serve" "$httpbase" status; }
+line="feat — handed to the cloud $today → \`se pickup\` when back"
+git -C "$desk" checkout -q main
+printf '.claude/\n' >> "$desk/.git/info/exclude"
+git -C "$desk" worktree add -q "$desk/.claude/worktrees/feat" feat
+board
+assert_contains "C5.15 with no link the line is today's" "$out" "$line"
+assert_not_contains "C5.15 with no link no address is shown" "$out" "claude.ai/code"
+keep session_01AbCdEf23
+board
+assert_contains "C5.15 from the main checkout the line shows the link" "$out" "$line · $url"
+main_desk=$desk
+desk="$desk/.claude/worktrees/feat"
+board
+assert_contains "C5.15 from a worktree the line shows the link" "$out" "$line · $url"
+desk=$main_desk
+
+# quiet <desc>: nothing about a missing key.
+quiet() {
+  assert_not_contains "$1: no error" "$out" "error"
+  assert_not_contains "$1: nothing fatal" "$out" "fatal"
+  assert_not_contains "$1: the key is not named" "$out" "secloudsession"
+}
+begin c516
+start
+pickup
+assert_eq "C5.16 nothing new: exits 0" 0 "$rc"
+assert_contains "C5.16 nothing new: says so" "$out" "nothing new on origin/feat"
+assert_contains "C5.16 nothing new: prints the link" "$out" "cloud session: $url"
+assert_eq "C5.16 nothing new: the link is kept" session_01AbCdEf23 "$(kept)"
+cloud_work feat "$one" "cloud: back"
+pickup
+assert_eq "C5.16 the note came back: exits 0" 0 "$rc"
+assert_eq "C5.16 the note came back: fast-forwarded" "$tip" "$(head_of)"
+assert_eq "C5.16 the note came back: the link is removed" "" "$(kept)"
+quiet "C5.16 the note came back"
+pickup
+assert_eq "C5.16 a later run exits 0" 0 "$rc"
+assert_not_contains "C5.16 a later run shows no link" "$out" "cloud session:"
+quiet "C5.16 a later run"
+claude_reset
+ready c516n
+cloud_work feat "$one" "cloud: never linked"
+pickup
+assert_eq "C5.16 a branch that never had a link exits 0" 0 "$rc"
+quiet "C5.16 never linked"
+
+begin c517
+run "$serve" "$httpbase" handoff
+assert_eq "C5.17 plain handoff exits 0" 0 "$rc"
+prompt="Continue branch feat. If the checkout is on another branch, fetch feat and switch to it first. Stay on it and push only to it. Read docs/plan/feat.md, its last '### Handoff → cloud' note first, then carry on with its TODO. Before you stop: add a note headed '### Handoff → local, YYYY-MM-DD' (that day) under '## Handoffs' at the end of that plan, with Done, Next, Open questions and Only in this conversation; commit, with no AI attribution of any kind; push this branch."
+routes="The cloud session starts from this commit.
+
+Start it before you leave, in a terminal on this machine:
+  claude --cloud \"$prompt\"
+
+Or from your phone: claude.ai/code → acme/widgets, branch feat, and paste:
+  $prompt"
+assert_contains "C5.17 the same command and phone route, with the new sentence" "$out" "$routes"
+assert_eq "C5.17 starts nothing" 0 "$(runs)"
+assert_eq "C5.17 keeps nothing" "" "$(kept)"
+
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

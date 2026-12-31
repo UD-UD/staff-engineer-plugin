@@ -249,7 +249,7 @@ Wave 2: Bring back work from the cloud's own branch
 - [x] 4. `se pickup` finds work on a `claude/…` branch of the cloud's own, ignores one that does not hold this commit, and stops when there are two → verify: new cases fail first, then pass Done: 13 cases, two added to tighten which branch counts as ours.
 
 Wave 3: Start the cloud session on one command
-- [ ] 5. `se handoff --start` starts the session once, keeps its link with the branch, refuses a second start, and prints the command when it cannot start; the status line and `se pickup` show the link → verify: a stand-in for `claude`; each failure path has a case
+- [x] 5. `se handoff --start` starts the session once, keeps its link with the branch, refuses a second start, and prints the command when it cannot start; the status line and `se pickup` show the link → verify: a stand-in for `claude`; each failure path has a case Done: 17 cases; usage errors exit 2; when origin/<branch> is not recorded the run ends non-zero.
 
 Wave 4 (parallel): Say what is true now
 - [ ] 6. The skill asks once, starts, follows and picks up as described in part 5 → verify: read through against the trial's output; no step asks the owner to paste
