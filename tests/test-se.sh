@@ -5,9 +5,9 @@
 set -u
 # The suite must not inherit what the README tells the owner to set: a cloud
 # session's CLAUDE_CODE_REMOTE=true sends every local-mode case down the cloud
-# path, SE_CODEX=off silences the codex cases, and GIT_AUTHOR_*/GIT_COMMITTER_*
-# override the fixtures' own commit identities. Cases that need one set it.
-unset CLAUDE_CODE_REMOTE SE_CODEX \
+# path, SE_CODEX=off, SE_CONSULT=off and AMP_API_KEY change what consult says,
+# and GIT_AUTHOR_*/GIT_COMMITTER_* override the fixtures' own commit identities. Cases that need one set it.
+unset CLAUDE_CODE_REMOTE SE_CODEX SE_CONSULT SE_CONSULT_WAIT AMP_API_KEY \
   GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -1086,61 +1086,280 @@ assert_not_contains "context: within budget has no findings" "$out" "Findings"
 assert_not_contains "context: no memory folder means no memory row" "$out" "memory index"
 rm -rf "$ctxhome" "$cuthome" "$nomemhome"
 
-# --- se codex: is the Codex CLI usable? ------------------------------------
-# A stub codex whose `login status` exit code is controlled by FAKE_LOGIN_RC,
-# and whose login output carries a marker that must never be echoed. The
-# "not installed" PATH holds only symlinks to the tools se needs, so a real
-# codex (e.g. under ~/.nvm) cannot leak in.
+# --- se consult: which outside reviewers are ready? ------------------------
+# Stand-in amp and codex. FAKE_AMP picks amp's state, FAKE_LOGIN_RC codex's.
+# Every login-type command prints an account name on both streams that must
+# never be echoed, and every call is noted in FAKE_DIR. The PATH holds only
+# symlinks to the tools se needs, so no real amp or codex can leak in.
+consultbin="$tmpdir/consultbin"
+ampbin="$tmpdir/ampbin"
 codexbin="$tmpdir/codexbin"
 essbin="$tmpdir/essbin"
-mkdir -p "$codexbin" "$essbin"
-cat > "$codexbin/codex" <<'CODEXEOF'
+mkdir -p "$consultbin" "$ampbin" "$codexbin" "$essbin"
+cat > "$consultbin/amp" <<'AMPEOF'
 #!/bin/sh
-case "$1" in
-  --version) echo "codex-cli 0.160.0" ;;
-  login) echo "Logged in as secret-account@example.com"; exit "${FAKE_LOGIN_RC:-0}" ;;
+[ -z "${FAKE_DIR:-}" ] || echo "amp $*" >> "$FAKE_DIR/calls"
+typed=""
+read -r typed
+[ -z "$typed" ] || echo "$typed" >> "$FAKE_DIR/typed"
+# Never answers, will not stop when asked, and has a child of its own.
+hang() {
+  trap '' TERM
+  sleep 60 &
+  echo "$$ $!" > "$FAKE_DIR/pids"
+  wait
+}
+case "$*" in
+  "account list")
+    case "${FAKE_AMP:-ready}" in
+      nothing-saved) echo "No saved accounts." ;;
+      hang-list) hang ;;
+      *) echo "* secret-account@example.com"; echo "secret-account" >&2 ;;
+    esac ;;
+  usage)
+    echo "Signed in as secret-account@example.com"
+    echo "secret-account balance" >&2
+    case "${FAKE_AMP:-ready}" in
+      refused) echo "Error: Invalid or missing API key. Run 'amp login' (secret-account)" >&2; exit 1 ;;
+      refused-key-only) echo "Invalid or missing API key"; exit 1 ;;
+      login-only) echo "Please run amp login" >&2; exit 1 ;;
+      offline) echo "Cannot reach Amp servers. Are you offline?" >&2; exit 1 ;;
+      hang) hang ;;
+      keyboard)
+        # A prompt that keeps asking when there is nothing to read.
+        echo "$$" > "$FAKE_DIR/pids"
+        while ! read -r typed; do sleep 0.2; done ;;
+    esac ;;
+  --version)
+    [ "${FAKE_AMP:-ready}" != hang-version ] || hang
+    printf '%b' "${FAKE_AMP_VERSION-0.0.1-fake\\n}" ;;
+esac
+AMPEOF
+cat > "$consultbin/codex" <<'CODEXEOF'
+#!/bin/sh
+[ -z "${FAKE_DIR:-}" ] || echo "codex $*" >> "$FAKE_DIR/calls"
+typed=""
+read -r typed
+[ -z "$typed" ] || echo "$typed" >> "$FAKE_DIR/typed"
+# Never answers, will not stop when asked, and has a child of its own.
+hang() {
+  trap '' TERM
+  sleep 60 &
+  echo "$$ $!" > "$FAKE_DIR/pids"
+  wait
+}
+case "$*" in
+  --version)
+    [ "${FAKE_CODEX:-ready}" != hang-version ] || hang
+    printf '%b' "${FAKE_CODEX_VERSION-codex-cli 0.160.0\\n}" ;;
+  "login status")
+    [ "${FAKE_CODEX:-ready}" != hang-login ] || hang
+    echo "Logged in as secret-account@example.com"
+    echo "secret-account" >&2
+    exit "${FAKE_LOGIN_RC:-0}" ;;
 esac
 CODEXEOF
-chmod +x "$codexbin/codex"
-for tool in bash sh env git sed cat grep date stat tr head; do
+chmod +x "$consultbin/amp" "$consultbin/codex"
+ln -s "$consultbin/amp" "$ampbin/amp"
+ln -s "$consultbin/codex" "$codexbin/codex"
+for tool in bash sh env git sed cat grep date stat tr head sleep; do
   tp=$(command -v "$tool" 2>/dev/null) && [ -x "$tp" ] && ln -sf "$tp" "$essbin/$tool"
 done
+# A real amp or codex would use the owner's account: stop before any call.
+if [ "$(PATH="$consultbin:$essbin"; command -v amp)" != "$consultbin/amp" ] ||
+   [ "$(PATH="$consultbin:$essbin"; command -v codex)" != "$consultbin/codex" ]; then
+  notok "consult: the stand-in amp and codex are not first on PATH"
+  exit 1
+fi
 
-out=$(cd "$main" && PATH="$codexbin:$essbin" FAKE_LOGIN_RC=0 "$se" codex 2>&1); rc=$?
-assert_exit "codex: ready exits 0" 0 "$rc"
-assert_true "codex: ready prints exactly the ready line" "$([ "$out" = "codex: ready (codex-cli 0.160.0)" ] && echo 0 || echo 1)"
+# consult <bins> <args…>: sets out (stdout), err (stderr), rc and calls.
+consult() {
+  local bins=$1 p="" b
+  shift
+  for b in $bins; do p="$p$tmpdir/$b:"; done
+  rm -rf "$tmpdir/fake" && mkdir -p "$tmpdir/fake" && : > "$tmpdir/fake/calls"
+  out=$(cd "$main" && echo typed-by-the-owner | FAKE_DIR="$tmpdir/fake" PATH="$p$essbin" "$se" consult "$@" 2>"$tmpdir/fake/err"); rc=$?
+  err=$(cat "$tmpdir/fake/err")
+  calls=$(cat "$tmpdir/fake/calls")
+}
+is() { # desc expected-exit expected-stdout
+  if [ "$rc" = "$2" ] && [ "$out" = "$3" ]; then ok "$1"; else notok "$1 (exit $rc, output: $out, stderr: $err)"; fi
+}
 
-out=$(cd "$main" && PATH="$codexbin:$essbin" FAKE_LOGIN_RC=1 "$se" codex 2>&1); rc=$?
-assert_exit "codex: not logged in exits 1" 1 "$rc"
-assert_true "codex: not logged in prints exactly the login line" "$([ "$out" = "codex: installed but not logged in — run codex login" ] && echo 0 || echo 1)"
-assert_not_contains "codex: never prints login status output" "$out" "secret-account"
+amp_ready="amp: ready (0.0.1-fake)"
+amp_login="amp: installed but not logged in — run amp login"
+amp_silent="amp: installed but not answering"
+codex_ready="codex: ready (codex-cli 0.160.0)"
+codex_login="codex: installed but not logged in — run codex login"
+nl=$'\n'
 
-out=$(cd "$main" && PATH="$essbin" "$se" codex 2>&1); rc=$?
-assert_exit "codex: not installed exits 1" 1 "$rc"
-assert_true "codex: not installed prints exactly the not-installed line" "$([ "$out" = "codex: not installed" ] && echo 0 || echo 1)"
+consult consultbin
+is "C2.1 consult: both ready prints amp then codex, exit 0" 0 "$amp_ready$nl$codex_ready"
+assert_true "C2.1 consult: ready prints nothing on stderr" "$([ -z "$err" ] && echo 0 || echo 1)"
+FAKE_LOGIN_RC=1 consult consultbin
+is "C2.1 consult: amp ready exits 0 with codex not logged in" 0 "$amp_ready$nl$codex_login"
+consult ampbin
+is "C2.1 consult: amp ready exits 0 with no codex" 0 "$amp_ready${nl}codex: not installed"
+FAKE_AMP=offline consult consultbin
+is "C2.1 consult: codex ready does not make up for amp" 1 "$amp_silent$nl$codex_ready"
+FAKE_AMP=offline consult consultbin codex
+is "C2.1 consult codex: ready exits 0 whatever amp is" 0 "$codex_ready"
+assert_not_contains "C2.1 consult codex: does not start amp" "$calls" "amp "
+FAKE_LOGIN_RC=1 consult consultbin codex
+is "C2.1 consult codex: not logged in exits 1" 1 "$codex_login"
+consult ampbin codex
+is "C2.1 consult codex: not installed exits 1" 1 "codex: not installed"
+consult consultbin amp
+is "C2.1 consult amp: the amp line only" 0 "$amp_ready"
+assert_not_contains "C2.1 consult amp: does not start codex" "$calls" "codex "
 
-# SE_CODEX=off silences every Codex offer, since skills offer only on
-# `codex: ready`. It wins even over a ready, logged-in CLI; anything but off or
-# ask fails closed.
-out=$(cd "$main" && PATH="$codexbin:$essbin" FAKE_LOGIN_RC=0 SE_CODEX=off "$se" codex 2>&1); rc=$?
-assert_exit "codex: SE_CODEX=off exits 1 even when ready" 1 "$rc"
-assert_true "codex: SE_CODEX=off prints exactly the off line" "$([ "$out" = "codex: off (SE_CODEX=off)" ] && echo 0 || echo 1)"
-out=$(cd "$main" && PATH="$essbin" SE_CODEX=off "$se" codex 2>&1); rc=$?
-assert_true "codex: SE_CODEX=off needs no codex CLI" "$([ "$rc" = 1 ] && [ "$out" = "codex: off (SE_CODEX=off)" ] && echo 0 || echo 1)"
-out=$(cd "$main" && PATH="$codexbin:$essbin" FAKE_LOGIN_RC=0 SE_CODEX=ask "$se" codex 2>&1); rc=$?
-assert_exit "codex: SE_CODEX=ask behaves as unset" 0 "$rc"
-assert_true "codex: SE_CODEX=ask still prints the ready line" "$([ "$out" = "codex: ready (codex-cli 0.160.0)" ] && echo 0 || echo 1)"
-out=$(cd "$main" && PATH="$codexbin:$essbin" FAKE_LOGIN_RC=0 SE_CODEX=sometimes "$se" codex 2>&1); rc=$?
-assert_exit "codex: an unknown SE_CODEX exits 1" 1 "$rc"
-assert_contains "codex: an unknown SE_CODEX says what is allowed" "$out" "SE_CODEX must be off or ask (got 'sometimes')"
-assert_not_contains "codex: an unknown SE_CODEX never reads as ready" "$out" "codex: ready"
+consult codexbin amp
+is "C2.2 consult: amp not installed" 1 "amp: not installed"
+FAKE_AMP=refused consult consultbin amp
+is "C2.2 consult: a refused key is not logged in" 1 "$amp_login"
+FAKE_AMP=refused-key-only consult consultbin amp
+is "C2.2 consult: the refused-key message alone is enough" 1 "$amp_login"
+FAKE_AMP=login-only consult consultbin amp
+is "C2.2 consult: being told to run amp login is not logged in" 1 "$amp_login"
+FAKE_AMP=nothing-saved consult consultbin amp
+is "C2.2 consult: nothing saved is not logged in" 1 "$amp_login"
+assert_true "C2.2 consult: with nothing saved amp is asked nothing more" "$([ "$calls" = "amp account list" ] && echo 0 || echo 1)"
+FAKE_AMP=nothing-saved AMP_API_KEY=k consult consultbin amp
+is "C2.2 consult: with AMP_API_KEY set the saved accounts do not matter" 0 "$amp_ready"
+assert_not_contains "C2.2 consult: with AMP_API_KEY set they are not asked for" "$calls" "account list"
+FAKE_AMP=offline consult consultbin amp
+is "C2.2 consult: an unreachable server is not answering, never log in" 1 "$amp_silent"
+assert_not_contains "C2.2 consult: unreachable never says to log in" "$out$err" "login"
 
-# Outside any git repo the verb must still work (it needs no repo state).
+for state in ready refused offline nothing-saved; do
+  FAKE_AMP=$state consult consultbin
+  assert_not_contains "C2.4 consult: no account on either stream (amp $state)" "$out$err" "secret-account"
+done
+FAKE_LOGIN_RC=1 consult consultbin codex
+assert_not_contains "C2.4 consult: no account when codex is not logged in" "$out$err" "secret-account"
+FAKE_AMP_VERSION='' FAKE_CODEX_VERSION='' consult consultbin
+is "C2.4 consult: an empty version still gives one line each" 0 "amp: ready (version unknown)${nl}codex: ready (version unknown)"
+FAKE_AMP_VERSION='  1.2.3 (x) \t\r\nupdate available\n' FAKE_CODEX_VERSION='codex-cli 9  \nmore\n' consult consultbin
+is "C2.4 consult: a many-line version gives its first line, trimmed" 0 "amp: ready (1.2.3 (x))${nl}codex: ready (codex-cli 9)"
+consult consultbin
+assert_true "C2.3 consult: neither program gets the caller's keyboard" "$([ ! -e "$tmpdir/fake/typed" ] && echo 0 || echo 1)"
+
+off_line="consult: off (SE_CONSULT=off)"
+for args in "" amp codex; do
+  SE_CONSULT=off consult consultbin $args
+  is "C2.5 consult $args: SE_CONSULT=off says so and exits 1" 1 "$off_line"
+  assert_true "C2.5 consult $args: SE_CONSULT=off starts neither program" "$([ -z "$calls" ] && echo 0 || echo 1)"
+done
+SE_CODEX=off consult consultbin
+is "C2.5 consult: SE_CODEX=off leaves amp ready" 0 "$amp_ready${nl}codex: off (SE_CODEX=off)"
+assert_not_contains "C2.5 consult: SE_CODEX=off does not start codex" "$calls" "codex "
+SE_CODEX=off consult consultbin codex
+is "C2.5 consult codex: SE_CODEX=off exits 1 even when ready" 1 "codex: off (SE_CODEX=off)"
+SE_CODEX=off consult ampbin codex
+is "C2.5 consult codex: SE_CODEX=off needs no codex" 1 "codex: off (SE_CODEX=off)"
+SE_CODEX=ask SE_CONSULT=ask consult consultbin
+is "C2.5 consult: ask behaves as unset" 0 "$amp_ready$nl$codex_ready"
+SE_CODEX=sometimes consult consultbin
+is "C2.5 consult: a wrong SE_CODEX leaves amp ready, exit 0" 0 "$amp_ready"
+assert_contains "C2.5 consult: a wrong SE_CODEX is said on stderr" "$err" "SE_CODEX must be off or ask (got 'sometimes')"
+SE_CODEX=sometimes consult consultbin codex
+is "C2.5 consult codex: a wrong SE_CODEX is not ready" 1 ""
+assert_not_contains "C2.5 consult codex: a wrong SE_CODEX does not start codex" "$calls" "codex "
+
+SE_CONSULT=sometimes consult consultbin
+is "C2.6 consult: an unknown SE_CONSULT exits 1 with nothing on stdout" 1 ""
+assert_contains "C2.6 consult: it says what is allowed and what it got" "$err" "SE_CONSULT must be off or ask (got 'sometimes')"
+assert_true "C2.6 consult: an unknown SE_CONSULT starts neither program" "$([ -z "$calls" ] && echo 0 || echo 1)"
+
 nogit="$tmpdir/nogit"
 mkdir -p "$nogit"
-out=$(cd "$nogit" && PATH="$codexbin:$essbin" FAKE_LOGIN_RC=0 "$se" codex 2>&1); rc=$?
-assert_exit "codex: works outside a git repo (exit 0)" 0 "$rc"
-assert_true "codex: outside a git repo prints the ready line" "$([ "$out" = "codex: ready (codex-cli 0.160.0)" ] && echo 0 || echo 1)"
+out=$(cd "$nogit" && PATH="$consultbin:$essbin" "$se" consult </dev/null 2>&1); rc=$?
+is "C2.7 consult: works outside a git repo" 0 "$amp_ready$nl$codex_ready"
+assert_true "C2.7 consult: the basic PATH has no python3 and no timeout" \
+  "$( (PATH="$consultbin:$essbin"; ! command -v python3 && ! command -v timeout) >/dev/null && echo 0 || echo 1)"
+out=$(cd "$nogit" && PATH="$consultbin:$essbin" /bin/bash "$se" consult </dev/null 2>&1); rc=$?
+is "C2.7 consult: works under the system's own bash" 0 "$amp_ready$nl$codex_ready"
+
+out=$(cd "$main" && PATH="$consultbin:$essbin" "$se" codex </dev/null 2>&1); rc=$?
+is "C2.8 se codex is an unknown command" 2 "se: unknown command 'codex' (try: se help)"
+for args in other "amp codex" "codex extra" ""; do
+  if [ -n "$args" ]; then consult consultbin $args; else consult consultbin ""; fi
+  is "C2.8 consult '$args' is wrong usage" 2 ""
+  assert_true "C2.8 consult '$args' shows the usage and starts nothing" \
+    "$([ "$err" = "usage: se consult [amp|codex]" ] && [ -z "$calls" ] && echo 0 || echo 1)"
+done
+helptext=$("$se" help)
+assert_contains "C2.8 help: the usage line names consult" "$helptext" "|consult|"
+assert_contains "C2.8 help: consult has its own entry" "$helptext" "  consult [amp|codex]"
+assert_not_contains "C2.8 help: no codex in the usage line" "$helptext" "|codex|"
+assert_not_contains "C2.8 help: no se codex" "$helptext" "se codex"
+assert_true "C2.8 help: no codex entry" "$(printf '%s\n' "$helptext" | grep -q '^  codex ' && echo 1 || echo 0)"
+
+assert_true "C2.9 consult: the caller's SE_CONSULT, SE_CODEX and AMP_API_KEY are not inherited" \
+  "$([ -z "${SE_CONSULT:-}${SE_CODEX:-}${AMP_API_KEY:-}" ] && echo 0 || echo 1)"
+
+# A hanging program costs the whole ten seconds, so these all run at once.
+hung() { # state [shell]
+  local d="$tmpdir/hung-$1" started
+  mkdir -p "$d"
+  started=$(date +%s)
+  (cd "$main" && FAKE_AMP=$1 FAKE_DIR="$d" PATH="$consultbin:$essbin" ${2:-} "$se" consult >"$d/out" 2>"$d/err")
+  echo $? > "$d/rc"
+  echo $(($(date +%s) - started)) > "$d/took"
+}
+all_gone() { # pid… — waits up to 5 s for them to end
+  local p i
+  for p in "$@"; do
+    for ((i = 0; i < 50; i++)); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+    ! kill -0 "$p" 2>/dev/null || return 1
+  done
+}
+hung hang /bin/bash &
+hung keyboard &
+hung hang-list &
+hung hang-version &
+hung_codex() { # state
+  local d="$tmpdir/hung-codex-$1" started
+  mkdir -p "$d"
+  started=$(date +%s)
+  (cd "$main" && FAKE_CODEX=$1 FAKE_DIR="$d" PATH="$consultbin:$essbin" "$se" consult </dev/null >"$d/out" 2>"$d/err")
+  echo $? > "$d/rc"
+  echo $(($(date +%s) - started)) > "$d/took"
+}
+hung_codex hang-login &
+hung_codex hang-version &
+# Stopped from outside, as Ctrl-C does: the whole group is signalled.
+mkdir -p "$tmpdir/hung-stopped"
+set -m
+(cd "$main" && FAKE_AMP=hang FAKE_DIR="$tmpdir/hung-stopped" PATH="$consultbin:$essbin" exec "$se" consult amp >/dev/null 2>&1) &
+stopped=$!
+set +m
+for ((i = 0; i < 80; i++)); do [ -s "$tmpdir/hung-stopped/pids" ] && break; sleep 0.1; done
+kill -TERM -- "-$stopped" 2>/dev/null
+wait "$stopped" 2>/dev/null
+assert_true "C2.3 consult: a stopped check leaves no amp behind" \
+  "$([ -s "$tmpdir/hung-stopped/pids" ] && all_gone $(cat "$tmpdir/hung-stopped/pids") && echo 0 || echo 1)"
+wait
+for state in hang keyboard hang-list hang-version; do
+  d="$tmpdir/hung-$state"
+  out=$(cat "$d/out") rc=$(cat "$d/rc") err=$(cat "$d/err") took=$(cat "$d/took")
+  is "C2.3 consult: amp $state is reported as not answering" 1 "$amp_silent$nl$codex_ready"
+  assert_true "C2.3 consult: amp $state is given ten seconds, not more (took ${took}s)" \
+    "$([ "$took" -ge 9 ] && [ "$took" -le 20 ] && echo 0 || echo 1)"
+  assert_true "C2.3 consult: amp $state leaves no process behind" \
+    "$([ -s "$d/pids" ] && all_gone $(cat "$d/pids") && echo 0 || echo 1)"
+  assert_true "C2.3 consult: amp $state prints nothing on stderr" "$([ -z "$err" ] && echo 0 || echo 1)"
+done
+for state in hang-login hang-version; do
+  d="$tmpdir/hung-codex-$state"
+  out=$(cat "$d/out") rc=$(cat "$d/rc") err=$(cat "$d/err") took=$(cat "$d/took")
+  is "C2.3 consult: codex $state is not answering, and amp ready still exits 0" 0 "$amp_ready${nl}codex: installed but not answering"
+  assert_true "C2.3 consult: codex $state is given ten seconds, not more (took ${took}s)" \
+    "$([ "$took" -ge 9 ] && [ "$took" -le 20 ] && echo 0 || echo 1)"
+  assert_true "C2.3 consult: codex $state leaves no process behind" \
+    "$([ -s "$d/pids" ] && all_gone $(cat "$d/pids") && echo 0 || echo 1)"
+  assert_true "C2.3 consult: codex $state prints nothing on stderr" "$([ -z "$err" ] && echo 0 || echo 1)"
+done
 
 # --- handoff: hand the branch to a cloud session, pick it back up -----------
 # A cloud session clones the PUSHED branch and none of the conversation, so

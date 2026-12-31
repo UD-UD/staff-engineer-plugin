@@ -92,8 +92,9 @@ Amp, nothing changes for the user.
 Zero model calls, like every `se` verb. One line per engine:
 `amp: ready (<version>)`, `amp: not installed`, `amp: installed but not logged
 in — run amp login`, `amp: installed but not answering` (offline, or no answer
-within ten seconds); the first three for `codex`. `se consult` exits 0 when Amp,
-the default, is ready; `se consult codex` exits 0 when Codex is ready.
+within ten seconds), and the same four for `codex`, so a stuck Codex never holds
+up a review that only needs Amp. `se consult` exits 0 when Amp, the default, is
+ready; `se consult codex` exits 0 when Codex is ready.
 `SE_CONSULT=off` prints `consult: off (SE_CONSULT=off)` and exits 1 without
 looking. An existing `SE_CODEX=off` still keeps Codex off, so nobody who
 turned Codex off is surprised. `se codex` is removed.
@@ -295,16 +296,16 @@ Wave 0: Try what is still unknown
 - [x] 1. Find out, on a toy repository: what a logged-out Amp answers to the login check; whether the plugin's hook also stops the oracle helper's edits and a shell command off the list; whether Codex reviews `base` to `change` inside a copy. One real Amp run and one real Codex run → verify: the three answers are written into this plan. Done 2026-12-31: all three answered above; no blocker.
 
 Wave 1 (parallel): The runner and the ready check
-- [ ] 2. `se consult` says which engines are ready, honours both off switches, and `se codex` is gone → verify: new checks fail first, then pass; no other `se` check changes
+- [x] 2. `se consult` says which engines are ready, honours both off switches, and `se codex` is gone → verify: new checks fail first, then pass; no other `se` check changes
 - [ ] 3. The runner builds the copy, runs the chosen engine inside it under a time limit, keeps only the final answer, and fails loudly → verify: `tests/test-consult.sh` red first, then green
-- [ ] 4. The read-only plugin rejects edits and every shell command off the short list → verify: `tests/test-consult-plugin.sh` red first, then green
+- [x] 4. The read-only plugin rejects edits and every shell command off the short list → verify: `tests/test-consult-plugin.sh` red first, then green
 
 Wave 2 (parallel): The skills consult Amp
 - [ ] 5. The review and pull request skills consult Amp first, fall back to the Claude reviewer, and use Codex only by name → verify: wording checks red first, then green
-- [ ] 6. The plan, debug and sin-check skills offer Amp where they offered Codex → verify: wording checks red first, then green
+- [x] 6. The plan, debug and sin-check skills offer Amp where they offered Codex → verify: wording checks red first, then green
 
 Wave 3: Docs and the decision
-- [ ] 7. README, the limits page and the changelog say what is true now; the new decision entry replaces the Codex one → verify: `se decisions check` passes; no living doc names `se codex`
+- [x] 7. README, the limits page and the changelog say what is true now; the new decision entry replaces the Codex one → verify: `se decisions check` passes; no living doc names `se codex`
 
 Wave 4: Real runs and the whole suite
 - [ ] 8. One real Amp review of this branch and one real Codex run, both through the runner → verify: exit code, time, and unchanged status and head recorded here for both, but not the findings, since reviewers read this file
