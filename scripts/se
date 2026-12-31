@@ -258,12 +258,15 @@ board_view() { # records [all]
   local repo="" epics=0 tasks=0 all=${2:-}
   local cols=() epic_of=() task_of=() notes=() ids=()
   local wave_card=() wave_n=() wave_done=() wave_all=() wave_title=()
+  local cloud_at=() cloud_on=()
   # Tabs are IFS white space, so `read` would swallow an empty field: split on a
   # separator that is not.
   while IFS=$sep read -r kind col epic task note id rest; do
     case "$kind" in
       META) repo=$col epics=$task tasks=$note ;;
       CARD) cols+=("$col") epic_of+=("$epic") task_of+=("$task") notes+=("$note") ids+=("$id") ;;
+      # A card's records follow it, so this one belongs to the last card read.
+      CLOUD) i=$((${#cols[@]} - 1)); cloud_at[$i]=$task cloud_on[$i]=$note ;;
       WAVE) wave_card+=("$col") wave_n+=("$epic") wave_done+=("$task") wave_all+=("$note") wave_title+=("$id") ;;
       OLDER) older=$col ;;
     esac
@@ -288,6 +291,7 @@ board_view() { # records [all]
     for ((i = 0; i < ${#cols[@]}; i++)); do
       [ "${cols[$i]}" = "${column%%:*}" ] && [ -n "${epic_of[$i]}" ] || continue
       board_row "${epic_of[$i]}${task_of[$i]:+ / ${task_of[$i]}}" "${notes[$i]}" "${ids[$i]}"
+      board_cloud_under "$i"
       [ "${column%%:*}" != "progress" ] || board_waves_under "${ids[$i]}"
     done
     if [ "${column%%:*}" = "done" ] && [ "$older" -gt 0 ]; then
@@ -310,8 +314,15 @@ board_view() { # records [all]
       *) words=${cols[$i]} ;;
     esac
     board_row "${task_of[$i]}" "$words${notes[$i]:+, ${notes[$i]}}" "${ids[$i]}"
+    board_cloud_under "$i"
     [ "${cols[$i]}" != "progress" ] || board_waves_under "${ids[$i]}"
   done
+}
+
+# A card's cloud session, under its row. Reads board_view's lists.
+board_cloud_under() { # card index
+  [ -n "${cloud_at[$1]:-}" ] || return 0
+  printf '      %s%s\n' "${cloud_on[$1]:+handed to the cloud ${cloud_on[$1]}  }" "${cloud_at[$1]}"
 }
 
 # A plan's waves are sub-cards of the card being built. Reads board_view's lists.
@@ -2698,6 +2709,8 @@ import fcntl, os, pty, re, select, signal, struct, sys, termios, time
 prompt, asked = sys.argv[1:3]
 limit = int(asked) if re.fullmatch("[0-9]{1,9}", asked) and int(asked) else 60
 GRACE = 5  # for claude to exit by itself once it has printed the address
+REST = 2  # for the rest of the trust dialog to arrive
+CURSOR = re.compile(r"\x1b\[[0-9]*[CG]")  # how claude puts space between words
 ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[0-~])")
 ADDRESS = re.compile(r"claude\.ai/code/(session_[A-Za-z0-9]+)")
 
@@ -2715,8 +2728,6 @@ def asks_trust(text):  # the dialog's own "Yes, I trust this folder", however sp
 
 
 pid, fd = pty.fork()
-REST = 2  # for the rest of the trust dialog to arrive
-CURSOR = re.compile(r"\x1b\[[0-9]*[CG]")  # how claude puts space between words
 if pid == 0:
     try:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 140, 0, 0))
@@ -2776,6 +2787,9 @@ try:
         if not seen and ADDRESS.search(clean(out[-8192:])):
             seen = True
             deadline = min(deadline, time.monotonic() + GRACE)
+        if not seen and not asked_trust and asks_trust(clean(out[-8192:])):
+            asked_trust = True
+            deadline = min(deadline, time.monotonic() + REST)
         # The terminal can close a moment before the exit, and the exit can
         # come before the last of the output is read: wait for both, the second
         # only briefly (something claude left behind may hold the terminal).
@@ -2787,9 +2801,6 @@ finally:
     if status is None:
         stopped = True
         stop()
-        if not seen and not asked_trust and asks_trust(clean(out[-8192:])):
-            asked_trust = True
-            deadline = min(deadline, time.monotonic() + REST)
 
 text = clean(out)
 found = ADDRESS.search(text)
@@ -2802,6 +2813,8 @@ if found:
     elif os.WEXITSTATUS(status):
         why = "claude exited with status %d" % os.WEXITSTATUS(status)
     first = "started %s %s" % (found.group(1), why)
+elif asks_trust(text):
+    first = "trust"
 else:
     first = "running" if stopped else "none"
 sys.stdout.buffer.write((first.rstrip() + "\n" + text).encode("utf-8", "replace"))
@@ -2813,8 +2826,6 @@ handoff_routes() { # repo prompt
   printf 'Start it before you leave, in a terminal on this machine:\n  claude --cloud "%s"\n\n' "$2"
   printf 'Or from your phone: claude.ai/code → %s, branch %s, and paste:\n  %s\n' "$1" "$branch" "$2"
 }
-elif asks_trust(text):
-    first = "trust"
 
 # `handoff --start`, once the push is done: one start, never a second one.
 handoff_start() { # repo prompt
@@ -2859,6 +2870,7 @@ handoff_start() { # repo prompt
   done <<<"$said"
   case "$word" in
     started|none) exit 0 ;;
+    trust) handoff_refuse handoff "claude asked whether to trust this folder, so no cloud session was started (the push is done). Open claude in $root once and answer its question, then run se handoff --start again. It printed:" "$said" ;;
   esac
   handoff_refuse handoff "claude was still running with no session link, so it was stopped (the push is done). A session may exist: look at claude.ai/code before starting another. It printed:" "$said"
 }
@@ -2870,7 +2882,6 @@ handoff_usage() {
 
 cmd_handoff() {
   local branch plan want today hand rel short url repo prompt pushed start="" again="" kept
-    trust) handoff_refuse handoff "claude asked whether to trust this folder, so no cloud session was started (the push is done). Open claude in $root once and answer its question, then run se handoff --start again. It printed:" "$said" ;;
   while [ $# -gt 0 ]; do
     case "$1" in
       --start) start=1 ;;
@@ -3933,8 +3944,8 @@ board_prs_fetch() {
 }
 
 # One card's records, added to board_records' list: the card, its next step,
-# its waves and its last session. The two numbers in front sort them: the
-# card's place in the order, then the place it was found.
+# its waves, its cloud session and its last session. The two numbers in front
+# sort them: the card's place in the order, then the place it was found.
 board_block() { # epic task kind name by [branch]
   local n id pos="" k at="" newest="" w d a title
   n=$(board_id_n "$3" "$4")
@@ -3949,6 +3960,9 @@ board_block() { # epic task kind name by [branch]
     board_put "${pos:-999999}" "$(board_emit WAVE "$id" "$w" "$d" "$a" ${title:+"$title"})"
   done <<< "$card_waves"
   [ -n "${6:-}" ] || return 0
+  board_cloud "$6"
+  [ -z "$cloud_id" ] ||
+    board_put "${pos:-999999}" "$(board_emit CLOUD "$id" "$cloud_id" "$(cloud_url "$cloud_id")" "$cloud_day")"
   for ((k = 0; k < ${#branches[@]}; k++)); do [ "${branches[$k]}" != "$6" ] || at=$k; done
   [ -n "$at" ] || return 0
   for ((k = 0; k < ${#sess_id[@]}; k++)); do
@@ -3956,6 +3970,18 @@ board_block() { # epic task kind name by [branch]
     if [ -z "$newest" ] || [ "${sess_when[$k]}" -gt "${sess_when[$newest]}" ]; then newest=$k; fi
   done
   [ -z "$newest" ] || board_put "${pos:-999999}" "$(board_emit SESSION "$id" "${sess_id[$newest]}" "${paths[$at]}")"
+}
+
+# Sets cloud_id to the session kept with a branch, or empty, and cloud_day to
+# the hand-off date while the branch's plan still says the work is in the cloud.
+# Read from the project's own git config, and saved nowhere else.
+board_cloud() { # branch
+  local LC_ALL=C note
+  cloud_day=""
+  cloud_id=$(git -C "$main_checkout" config "branch.$1.secloudsession" 2>/dev/null)
+  [[ $cloud_id =~ ^session_[A-Za-z0-9]+$ ]] || { cloud_id=""; return 0; }
+  note=$(board_plan "$1" "$(board_checkout "$1")" | last_handoff -)
+  [ "$(handoff_dir "$note")" != "cloud" ] || cloud_day=$(handoff_date "$note")
 }
 
 board_put() { # place record
@@ -3969,6 +3995,7 @@ board_records() {
   local f epic title intent marked names lines i k n b task name by
   local epic_count=0 task_count=0 listed=" " claimed="" older=0 cards="" seq=0
   local prs gh_ok archived card_col card_note card_next_key card_next card_waves
+  local cloud_id cloud_day
 
   archived=$(board_archived)
   board_prs_fetch
@@ -4333,7 +4360,7 @@ board_card_records() { # records
     task=$(printf '%s' "$found_line" | cut -f4)
     name=${task:-$epic}
     printf '%s\n' "$found_line"
-    printf '%s\n' "$records" | awk -F'\t' -v id="$found_id" '($1 == "NEXT" || $1 == "SESSION") && $2 == id'
+    printf '%s\n' "$records" | awk -F'\t' -v id="$found_id" '($1 == "NEXT" || $1 == "SESSION" || $1 == "CLOUD") && $2 == id'
   else
     epic=$found_name task=""
     count=$(printf '%s\n' "$records" | awk -F'\t' -v e="$epic" '$1 == "CARD" && $3 == e { n++ } END { print n + 0 }')

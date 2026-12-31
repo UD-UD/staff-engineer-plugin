@@ -34,6 +34,7 @@ EPIC_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 MOVES = {"prioritised": "prioritise", "idea": "deprioritise"}
 CARD_ID = re.compile(r"[A-Za-z][A-Za-z0-9]{0,5}-[0-9]{1,6}")
 CARD_FIELDS = ("column", "epic", "task", "note", "id", "by")
+CLOUD_ID = re.compile(r"session_[A-Za-z0-9]+")
 BAD_PLACE = "a place is a number from 1 to 999"
 LIST_ITEM = re.compile(r"\s*(?:[-*]|\d+\.)\s+(.*)")
 TABLE_ROW = re.compile(r"\s*\|")
@@ -97,7 +98,7 @@ def new_card(fields):
 
 
 def add_detail(card, kind, f):
-    """Put a NEXT, WAVE or SESSION record, less its id, on a card."""
+    """Put a NEXT, WAVE, SESSION or CLOUD record, less its id, on a card."""
     if kind == "NEXT":
         card["next"] = {"key": f[0], "text": f[1]}
     elif kind == "WAVE":
@@ -105,6 +106,9 @@ def add_detail(card, kind, f):
                               "title": f[3]})
     elif kind == "SESSION":
         card["session"] = {"id": f[0], "path": f[1]}
+    elif kind == "CLOUD" and CLOUD_ID.fullmatch(f[0]):
+        # Only a card handed to the cloud has the key at all.
+        card["cloud"] = {"id": f[0], "url": f[1], "date": f[2]}
 
 
 def parse_records(text):
@@ -121,7 +125,7 @@ def parse_records(text):
             current = None
         elif kind == "CARD" and current:
             current["cards"].append(new_card(f))
-        elif kind in ("NEXT", "WAVE", "SESSION") and current and current["cards"]:
+        elif kind in ("NEXT", "WAVE", "SESSION", "CLOUD") and current and current["cards"]:
             card = current["cards"][-1]
             if f[0] == card["id"]:
                 add_detail(card, kind, f[1:])
@@ -256,7 +260,7 @@ def parse_card(text):
         f = rest + [""] * len(CARD_FIELDS)
         if kind == "CARD":
             card.update(zip(CARD_FIELDS, f))
-        elif kind in ("NEXT", "SESSION"):
+        elif kind in ("NEXT", "SESSION", "CLOUD"):
             add_detail(card, kind, f[1:])
         elif kind == "WAVE":
             add_detail(card, kind, f[1:])

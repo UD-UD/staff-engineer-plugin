@@ -15,6 +15,8 @@ release first.
   command and the phone route are printed as before. Plain `se handoff` still
   only prints the command, and `--start` is refused in a cloud session.
 - The status board's "handed to the cloud" line shows the session's link.
+- A project board card whose branch was handed to the cloud shows the
+  session's link, in `se board` and on the board page.
 
 ### Changed
 

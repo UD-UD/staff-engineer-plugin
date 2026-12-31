@@ -411,6 +411,8 @@ A ready card says how many waves it has.
   drop it. Nothing else can be changed there.
 - Cards show their ids, and an In progress card shows its waves as small cards
   inside it, plus its session id with a button that copies the resume command.
+  A card whose branch was handed to the cloud links to that session, on the
+  machine that started it.
 - Click a card's title for a side panel about that card. It is written to be
   read by you, not by a builder: the plan's `## In plain words` section shows
   as "What this does", each check of its test plan shows as one plain
