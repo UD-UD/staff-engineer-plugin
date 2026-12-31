@@ -6,6 +6,8 @@ release first.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-31
+
 ### Added
 
 - Project board: `se board` shows a project's epics and tasks in six columns
