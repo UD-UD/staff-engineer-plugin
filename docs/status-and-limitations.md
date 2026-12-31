@@ -24,6 +24,9 @@ First draft, evolving fast. Honest edges:
   wording changes and `se handoff --start` finds no session address, it
   prints the command for you to run; if `claude` is still running at the time
   limit, `se` stops it and says a session may exist.
+- A folder Claude Code has not been used in gets Claude's own "trust this
+  folder" question first. `se` does not answer it, so the first hand-off from a
+  fresh clone needs you to open Claude there once.
 - The desk's checks on a cloud session stop when the Claude window closes.
   `se pickup` covers coming back.
 - `se pickup` recognises the cloud's own branch by the hand-back note in the

@@ -101,6 +101,10 @@ At the desk, go by what it printed:
 - **A session may exist**, or **a cloud session was already started** for the
   branch: tell the user what was printed. Do not run `--start` again, and do
   not add `--again`, unless the user says so.
+- **The folder is not trusted** (`claude asked whether to trust this folder`):
+  tell the user what `se` printed; no session was started, and they answer
+  Claude's question themselves in that folder. Never answer it for them, and
+  do not run `--start` again until they say they have.
 
 If the user started the session from the phone and gives you the link, even as
 a full address such as `https://claude.ai/code/session_…?from=cli`, save the

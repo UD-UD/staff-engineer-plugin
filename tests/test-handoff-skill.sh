@@ -131,5 +131,13 @@ has "C6.3 the way back from the cloud starts at the pickup step" "$all" "go stra
 has "C6.7 the status skill points at the pickup step" "$(flat "$status")" '(the `handoff` skill, step 6)'
 has "C6.8 the status skill says the line carries the kept link" "$(flat "$status")" "the line carries the session's link when one is kept"
 
+
+# --- C11.4 ------------------------------------------------------------------
+
+has "C11.4 the untrusted folder is an outcome of its own" "$hand" '**The folder is not trusted** (`claude asked whether to trust this folder`): tell the user what `se` printed'
+has "C11.4 the owner answers the question in that folder" "$hand" "they answer Claude's question themselves in that folder"
+has "C11.4 the skill never answers it" "$hand" "Never answer it for them"
+has "C11.4 no second start until the owner says so" "$hand" 'do not run `--start` again until they say they have'
+
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

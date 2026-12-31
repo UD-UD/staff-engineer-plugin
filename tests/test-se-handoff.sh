@@ -627,7 +627,25 @@ ask() {
     if IFS= read -r -n1 c; then echo "got[$c]" >> "$d/typed"; else sleep 1; fi
   done
 }
+# The "trust this folder" dialog, as claude draws it: every word is placed by a
+# cursor move (forward, or to a column), with colour codes around them.
+dialog() {
+  printf '\033[2J\033[H\033[1m\033[33mTrust\033[1Cthis\033[Cfolder?\033[0m\r\n'
+  printf '\033[2m/work/acme/widgets\033[0m\r\n'
+  printf 'Files\033[1Chere\033[1Ccan\033[1Crun\033[1Ccode\033[1Cwithout\033[1Casking.\033[3CLearn\033[1Cmore\r\n'
+  printf '\033[36m\342\235\257\033[1CNo,\033[1Cexit\033[0m\r\n'
+  printf '\033[3GYes,\033[8GI\033[10Gtrust\033[16Gthis\033[21Gfolder\r\n'
+  printf '\033[2menter\033[1Cto\033[1Cconfirm\033[1C\302\267\033[1Cesc\033[1Cto\033[1Ccancel\033[0m\r\n'
+}
+listen() { # records whatever is typed at it, and never ends by itself
+  while :; do
+    if IFS= read -r -n1 c; then echo "got[$c]" >> "$d/typed"; else sleep 1; fi
+  done
+}
 case "${SE_TEST_MODE:-normal}" in
+  trust) dialog; listen ;;
+  trustexit) dialog; exit 1 ;;
+  login) printf 'Do\033[1Cyou\033[1Cwant\033[1Cto\033[1Clog\033[1Cin?\033[1C(y/n) '; listen ;;
   normal) link ;;
   nolink) echo "Sessions are listed on the web." ;;
   fail) echo "Error: you are not signed in" >&2; exit 1 ;;
@@ -907,6 +925,44 @@ Or from your phone: claude.ai/code → acme/widgets, branch feat, and paste:
 assert_contains "C5.17 the same command and phone route, with the new sentence" "$out" "$routes"
 assert_eq "C5.17 starts nothing" 0 "$(runs)"
 assert_eq "C5.17 keeps nothing" "" "$(kept)"
+
+# --- handoff --start: claude asks to trust the folder ------------------------
+started_not="claude asked whether to trust this folder, so no cloud session was started (the push is done)."
+begin c111
+began=$SECONDS
+SE_TEST_MODE=trust SE_CLOUD_WAIT=30 start
+took=$((SECONDS - began))
+assert_eq "C11.1 exits 1" 1 "$rc"
+assert_eq "C11.1 does not wait out the limit (under 15s)" yes "$(under "$took" 15)"
+assert_eq "C11.1 the stand-in was started once" 1 "$(runs)"
+assert_eq "C11.1 nothing was typed" "" "$(cat "$rec/typed" 2>/dev/null)"
+assert_eq "C11.1 no process is left" "" "$(left_running)"
+assert_eq "C11.1 no link is kept" "" "$(kept)"
+assert_eq "C11.1 the branch was pushed" "$(head_of)" "$(ref_in "$bare" refs/heads/feat)"
+assert_contains "C11.1 says no cloud session was started" "$out" "$started_not"
+assert_contains "C11.1 says what the owner does once, and where" "$out" "Open claude in $(git -C "$desk" rev-parse --show-toplevel) once and answer its question, then run se handoff --start again."
+assert_not_contains "C11.1 does not say a session may exist" "$out" "A session may exist"
+assert_not_contains "C11.1 no command for a start that would ask again" "$out" 'claude --cloud "'
+assert_contains "C11.2 the question's words are apart" "$out" "  Trust this folder?"
+assert_contains "C11.2 runs of spaces are one" "$out" "  Files here can run code without asking. Learn more"
+assert_contains "C11.2 words placed by column are apart" "$out" "Yes, I trust this folder"
+assert_contains "C11.2 the last line's words are apart" "$out" "esc to cancel"
+assert_not_contains "C11.2 no escape bytes are printed" "$out" "$esc"
+
+begin c111x
+keep session_old111
+SE_TEST_MODE=trustexit start --again
+assert_eq "C11.1 claude ends after asking: exits 1" 1 "$rc"
+assert_contains "C11.1 claude ends after asking: says no session was started" "$out" "$started_not"
+assert_eq "C11.1 claude ends after asking: the earlier link is left in place" session_old111 "$(kept)"
+
+begin c113
+SE_TEST_MODE=login SE_CLOUD_WAIT=2 start
+assert_eq "C11.3 another question: exits 1" 1 "$rc"
+assert_contains "C11.3 another question: shows what was asked" "$out" "Do you want to log in? (y/n)"
+assert_contains "C11.3 another question: says a session may exist" "$out" "A session may exist: look at claude.ai/code before starting another."
+assert_not_contains "C11.3 another question: says nothing about trust" "$out" "trust this folder"
+assert_eq "C11.3 another question: nothing was typed" "" "$(cat "$rec/typed" 2>/dev/null)"
 
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

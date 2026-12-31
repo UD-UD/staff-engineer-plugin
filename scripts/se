@@ -2689,8 +2689,8 @@ cloud_url() { printf 'https://claude.ai/code/%s' "$1"; }
 
 # `claude --cloud` needs a terminal, so python holds one for it and types
 # nothing into it. First line of the output: "started <id> [why it is worth a
-# warning]", "none" (it exited without a link) or "running" (stopped at the
-# limit, no link). The rest is what it printed, without escape sequences.
+# warning]", "trust" (no link: it asked whether to trust the folder), "none"
+# (it exited without a link) or "running" (stopped at the limit, no link). The rest is what it printed, without escape sequences.
 claude_cloud() { # prompt
   python3 -I - "$1" "${SE_CLOUD_WAIT:-60}" <<'PY'
 import fcntl, os, pty, re, select, signal, struct, sys, termios, time
@@ -2703,12 +2703,20 @@ ADDRESS = re.compile(r"claude\.ai/code/(session_[A-Za-z0-9]+)")
 
 
 def clean(data):
-    text = ESCAPES.sub("", data.decode("utf-8", "replace"))
+    text = CURSOR.sub(" ", data.decode("utf-8", "replace"))
+    text = ESCAPES.sub("", text)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text)
+    text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text)
+    return re.sub(" {2,}", " ", text)
+
+
+def asks_trust(text):  # the dialog's own "Yes, I trust this folder", however spaced
+    return "itrustthisfolder" in "".join(text.split()).lower()
 
 
 pid, fd = pty.fork()
+REST = 2  # for the rest of the trust dialog to arrive
+CURSOR = re.compile(r"\x1b\[[0-9]*[CG]")  # how claude puts space between words
 if pid == 0:
     try:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 140, 0, 0))
@@ -2760,7 +2768,7 @@ def interrupted(number, frame):
 signal.signal(signal.SIGTERM, interrupted)
 signal.signal(signal.SIGHUP, interrupted)
 deadline = time.monotonic() + limit
-seen = stopped = False
+seen = asked_trust = stopped = False
 drain = None
 try:
     while time.monotonic() < deadline:
@@ -2779,6 +2787,9 @@ finally:
     if status is None:
         stopped = True
         stop()
+        if not seen and not asked_trust and asks_trust(clean(out[-8192:])):
+            asked_trust = True
+            deadline = min(deadline, time.monotonic() + REST)
 
 text = clean(out)
 found = ADDRESS.search(text)
@@ -2802,6 +2813,8 @@ handoff_routes() { # repo prompt
   printf 'Start it before you leave, in a terminal on this machine:\n  claude --cloud "%s"\n\n' "$2"
   printf 'Or from your phone: claude.ai/code → %s, branch %s, and paste:\n  %s\n' "$1" "$branch" "$2"
 }
+elif asks_trust(text):
+    first = "trust"
 
 # `handoff --start`, once the push is done: one start, never a second one.
 handoff_start() { # repo prompt
@@ -2857,6 +2870,7 @@ handoff_usage() {
 
 cmd_handoff() {
   local branch plan want today hand rel short url repo prompt pushed start="" again="" kept
+    trust) handoff_refuse handoff "claude asked whether to trust this folder, so no cloud session was started (the push is done). Open claude in $root once and answer its question, then run se handoff --start again. It printed:" "$said" ;;
   while [ $# -gt 0 ]; do
     case "$1" in
       --start) start=1 ;;

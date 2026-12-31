@@ -196,5 +196,13 @@ for needle in 'unbalanced quotes' 'backtick' '`$(`' '`<(`' 'here-document' '+ref
   has "C7.8 the guard point names $needle" "$guard" "$needle"
 done
 
+
+# --- C11.5 ------------------------------------------------------------------
+
+has "C11.5 the page says a new folder gets the trust question first" "$page_text" \
+  "A folder Claude Code has not been used in gets Claude's own \"trust this folder\" question first."
+has "C11.5 the page says se does not answer it and what the owner does" "$page_text" \
+  "\`se\` does not answer it, so the first hand-off from a fresh clone needs you to open Claude there once."
+
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
