@@ -110,3 +110,10 @@ Nothing is recorded in the knowledge base for these files (checked 2026-12-31).
 - C10.8 nothing about the session is written under .se/, and se board sync sends none of it
 - C10.9 with two projects on one board, a session kept in one project's repository shows only on that project's card
 
+## Step 11
+- C11.1 the stand-in draws a "Trust this folder?" question with cursor moves between its words and waits: se types nothing, stops it, keeps no link, says no cloud session was started and to open claude in that folder once and answer the question, and does not say a session may exist
+- C11.2 what claude printed is shown with its words apart: cursor moves between words come out as spaces
+- C11.3 a different question that waits still gets the "a session may exist" answer
+- C11.4 the hand-off skill says what to tell the owner when the folder is not trusted, and never answers the question itself
+- C11.5 the limits page says a folder Claude Code has not been used in gets the trust question first
+

@@ -258,10 +258,17 @@ Wave 4 (parallel): Say what is true now
 - [x] 7. README, CHANGELOG, help text and the decision entry say what is true now → verify: `se decisions check` passes; no text still says `se` cannot start the session; the README's status and limitations live on their own page, every line of them kept, and the README links to it Done: 8 cases; the limits page went from 28 points to 32, the old 28 kept (one rewritten: the guard).
 
 Wave 5: The cloud session on the board card
-- [ ] 10. A card whose branch was handed to the cloud shows that, with the date and a link to the session, in the terminal board and on the board page; nothing about it is saved in `.se/` or synced (added 2026-12-31 at the owner's ask: "Should the claude session details go on the story card in the board", "Yes add it") → verify: new cases fail first, then pass; the existing board tests unchanged
+- [x] 10. A card whose branch was handed to the cloud shows that, with the date and a link to the session, in the terminal board and on the board page; nothing about it is saved in `.se/` or synced (added 2026-12-31 at the owner's ask: "Should the claude session details go on the story card in the board", "Yes add it") → verify: new cases fail first, then pass; the existing board tests unchanged Done: 9 cases; the page test runs the page's code under node. The terminal view of one card (`se board card <id>`) does not print the link yet.
+
+Wave 5b: Say so when Claude asks to trust the folder
+- [x] 11. When `claude --cloud` asks whether to trust the folder, `se handoff --start` answers nothing, says that no session was started and what the owner does once (open Claude in that folder and answer), and shows what Claude printed with its words apart (found by the real trip of step 8) → verify: a new case fails first, then passes Done: 5 cases; the question is recognised by its "Yes, I trust this folder" option.
 
 Wave 6: One real trip and a review
-- [ ] 8. One real round trip on a throwaway branch, from one command to the work back at the desk, with nothing pasted → verify: the output recorded here
+- [x] 8. One real round trip on a throwaway branch, from one command to the work back at the desk, with nothing pasted → verify: the output recorded here Done 2026-12-31 on the throwaway branch `handoff-trial-20261231` (deleted afterwards, here and on GitHub), with the scripts as of `919dc34`:
+  - First try, from a fresh clone and with SSH made to fail: the push went through over https for real, then `claude --cloud` asked "Trust this folder?" because Claude Code had never been used in that folder. `se` typed nothing, stopped it at the limit and kept no link, but said "a session may exist", which is not what happened: step 11 fixes the wording.
+  - Second try, from this worktree (a folder Claude Code trusts): `se handoff --start` printed `the cloud session for handoff-trial-20261231 is running: https://claude.ai/code/session_…` and kept the id; the board line showed the link.
+  - The cloud session started on `claude/handoff-trial-20261231-m0qrg6`, switched to the branch as the prompt's new sentence says, did the one step, wrote its hand-back note and pushed to the branch, in about two minutes. Its commit carried the owner's name, not Claude's.
+  - `se pickup`, again with SSH made to fail: fetched over https, `picked up 1 commit(s) from origin/handoff-trial-20261231`, printed the note and removed the kept link. Nothing was pasted at any point.
 - [ ] 9. Whole suite on the Mac and in CI, one review → verify: `bash tests/run.sh` with no new failures against the baseline of 3155 passing
 
 A release (version bump, tag) is its own step after the merge, on the owner's word: installed
