@@ -9,7 +9,6 @@
 ![skills](https://img.shields.io/badge/skills-14-8CC8F0)
 ![agents](https://img.shields.io/badge/agents-5-A78BD4)
 ![zero LLM CLI](https://img.shields.io/badge/se%20CLI-zero%20LLM-2C7A52)
-[![tests](https://img.shields.io/github/actions/workflow/status/UD-UD/staff-engineer-plugin/test.yml?branch=main&label=tests)](https://github.com/UD-UD/staff-engineer-plugin/actions/workflows/test.yml)
 
 **Plan before coding. Build in parallel waves. Review with fresh eyes.<br>
 Ship through worktrees — main is never touched directly.**
@@ -667,7 +666,7 @@ staff-engineer-plugin/
 ├── agents/                  # builder (sonnet) · staff-reviewer · inquisitor · explainer (sonnet) · peer (fable)
 ├── hooks/                   # SessionStart + SubagentStart injections, se-on-path.sh, PreToolUse → git-guard.sh · confirm-guard.sh · scratchpad-guard.sh · facts hook
 ├── tests/                   # 283-assertion suite for the guards, the manifest, and every se verb
-├── .github/workflows/       # the same suite on every push and PR (Ubuntu 24.04; on macOS, run it locally)
+├── .github/workflows/       # the same suite on Ubuntu 24.04, started by hand only; it is run locally
 └── assets/                  # README art
 ```
 
@@ -682,7 +681,8 @@ staff-engineer-plugin/
   blocks the tool call).
 - **Agents**: `model:` and `tools:` live in each agent's frontmatter —
   builders and the explainer run Sonnet; flip to Haiku for cheaper runs.
-- **Tests**: `bash tests/run.sh` before a PR — the same 48 checks CI runs.
+- **Tests**: `bash tests/run.sh` before a PR. The suite is run locally; CI
+  does not run it by itself.
 - **Color**: `SE_COLOR=auto|always|never` (default `auto`: color only on a
   tty); `NO_COLOR` is respected.
 

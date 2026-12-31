@@ -31,6 +31,9 @@ release first.
   kept link and removes it once the plan's last note points to local.
 - The README's "Status & known limitations" section moved to its own page,
   `docs/status-and-limitations.md`; the README links to it.
+- The test suite no longer runs in CI on every push and pull request. It is
+  run locally with `bash tests/run.sh`; the workflow stays, started by hand
+  only.
 
 ### Fixed
 
