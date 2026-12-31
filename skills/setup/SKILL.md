@@ -13,6 +13,7 @@ Every project is self-contained in its directory:
 ├── CLAUDE.md              # thin shim: summary + pointers into docs/ (≤ 200 lines)
 ├── .claude/rules/         # area notes, each loaded only when its paths: match
 ├── scratchpad/            # gitignored agent sandbox
+├── .se/knowledge/         # confirmed pitfalls and behaviours (git-ignored, made on first use)
 ├── docs/
 │   ├── architecture/      # complete overview: data flow, control flow, mappings
 │   │   └── glossary.md    # project vocabulary: term, meaning, avoid-list (created lazily)
@@ -45,6 +46,14 @@ Every project is self-contained in its directory:
   (`scratchpad/artifacts/` — where the `explainer` agent writes the HTML it
   publishes). Always gitignored, safe to delete wholesale. Use it instead of
   littering the source tree or `/tmp`.
+- **`.se/knowledge/`** — the project's knowledge base: one small file per
+  confirmed pitfall (what went wrong before in these files) or behaviour
+  (what these files already promise, and the test that guards it). The
+  `facts` script reads and writes it; nothing here is confirmed without the
+  owner's word. It sits in the main checkout, shared by every worktree, and
+  is git-ignored: `facts` makes the folder and its ignore entry on first
+  use, so setup scaffolds nothing. Being ignored, it is missing from cloud
+  sessions and other clones, and a full `git clean -x` deletes it.
 - **`docs/architecture/`** — everything an agent or human needs for the
   *complete* project picture: data flow, control flow, module/architecture
   mappings, `dev-environment.md` (how to run dev/test envs, including

@@ -327,10 +327,247 @@ sync_in "$A"
 assert_eq "a Claude-authored sync still succeeds" "0" "$rc"
 assert_contains "and warns" "$out" "1 commit(s) authored as Claude"
 
+# --- the knowledge base stays on this machine ---
+know() { # repo [folder] -> an item and an already-shown record
+  local f=${2:-knowledge}
+  epic "$1" "$f/item.md" 'an item'
+  epic "$1" "$f/.seen/0123456789abcdef0123456789abcdef" '"scripts/se"'
+}
+on_branch() { git -C "$origin" ls-tree -r --name-only se-board; }
+only_shared=$'epics/x.md\nids'
+carries="se board sync: se-board carries a knowledge folder; it is not shown to agents"
+# as another machine or anything else with push access would
+push_to_board() { # world path text
+  [ -d "$1/other" ] || { clone "$1" other; git -C "$1/other" checkout -q se-board; }
+  git -C "$1/other" pull -q origin se-board
+  mkdir -p "$(dirname "$1/other/$2")"
+  printf '%s\n' "$3" > "$1/other/$2"
+  git -C "$1/other" add -A
+  git -C "$1/other" commit -q -m other
+  git -C "$1/other" push -q origin se-board
+}
+
+world know
+epic "$A" epics/x.md '# X'
+epic "$A" ids 'x 1'
+know "$A"
+sync_in "$A"
+assert_eq "C13.1 the first sync exits 0" "0" "$rc"
+assert_eq "C13.1 origin's se-board holds the epic and the ids file, no item and no shown record" \
+  "$only_shared" "$(on_branch)"
+assert_eq "C13.1 the item is still here" "an item" "$(read_file "$A/.se/knowledge/item.md")"
+assert_eq "C13.1 so is the shown record" '"scripts/se"' \
+  "$(read_file "$A/.se/knowledge/.seen/0123456789abcdef0123456789abcdef")"
+
+epic "$A" knowledge/later.md 'a later item'
+sync_in "$A"
+assert_eq "C13.2 an item added after .se became the checkout: nothing new to sync" \
+  "0 board synced: nothing new" "$rc $out"
+assert_eq "C13.2 and it stays off the branch" "$only_shared" "$(on_branch)"
+assert_eq "C13.2 the local se-board holds none either" "$only_shared" \
+  "$(git -C "$A" ls-tree -r --name-only se-board)"
+
+epic "$A" epics/y.md '# Y'
+export GIT_LITERAL_PATHSPECS=1
+sync_in "$A"
+unset GIT_LITERAL_PATHSPECS
+assert_eq "C13.3 with GIT_LITERAL_PATHSPECS=1 sync exits 0" "0" "$rc"
+assert_eq "C13.3 the epics are saved and the knowledge folder is left out" \
+  $'epics/x.md\nepics/y.md\nids' "$(on_branch)"
+
+sync_in "$B"
+assert_eq "C13.9 a second machine syncs" "0" "$rc"
+assert_eq "C13.9 it gets the epics" $'# X\n# Y' "$(read_file "$B/.se/epics/x.md"; read_file "$B/.se/epics/y.md")"
+assert_eq "C13.9 and no knowledge folder" "no" "$([ -e "$B/.se/knowledge" ] && echo yes || echo no)"
+assert_not_contains "C13.9 and is told nothing about one" "$out" "knowledge"
+
+world spelt
+epic "$A" epics/x.md '# X'
+epic "$A" ids 'x 1'
+know "$A" Knowledge
+sync_in "$A"
+assert_eq "C13.4 a folder spelt Knowledge: sync exits 0" "0" "$rc"
+assert_eq "C13.4 and it is left out as well" "$only_shared" "$(on_branch)"
+
+# A user's own ignore rule for the name must not stop the sync.
+world ignored
+epic "$A" epics/x.md '# X'
+epic "$A" ids 'x 1'
+know "$A"
+printf 'knowledge/\n' >> "$A/.git/info/exclude"
+sync_in "$A"
+assert_eq "C13.1 with knowledge/ ignored by the user sync still exits 0" "0" "$rc"
+assert_eq "C13.1 and saves the same" "$only_shared" "$(on_branch)"
+
+world knowlinked
+git -C "$A" worktree add -q "$A/.claude/worktrees/feat" -b worktree-feat
+epic "$A" epics/x.md '# X'
+epic "$A" ids 'x 1'
+know "$A"
+sync_in "$A/.claude/worktrees/feat"
+assert_eq "C13.8 sync from a linked worktree exits 0" "0" "$rc"
+assert_eq "C13.8 and leaves the knowledge folder out" "$only_shared" "$(on_branch)"
+
+world carried
+epic "$A" epics/x.md '# X'
+sync_in "$A"
+assert_not_contains "C13.7 no line while the branch has no knowledge folder" "$out" "knowledge"
+push_to_board "$w" knowledge/far.md 'from afar'
+push_to_board "$w" knowledge/.seen/aaaa 'seen afar'
+sync_in "$A"
+assert_eq "C13.7 sync of a branch with a knowledge folder exits 0, saying so in one line" \
+  "0 $carries"$'\n'"board synced: 1 epic file(s), up to date with origin/se-board" "$rc $out"
+assert_eq "C13.7 the branch keeps what it carried" $'epics/x.md\nknowledge/.seen/aaaa\nknowledge/far.md' \
+  "$(on_branch | grep -v '^ids$')"
+# A branch saved before the fix holds records, and someone edits one by hand.
+record="$A/.se/knowledge/.seen/aaaa"
+printf 'more\n' >> "$record"
+printf 'seen afar\nmore\n' > "$w/want"
+epic "$A" knowledge/mine.md 'mine'
+epic "$A" epics/near.md '# near'
+sync_in "$A"
+assert_eq "C13.13 with the branch not moved, sync with a changed carried file goes through" "0" "$rc"
+assert_eq "C13.13 and the change stays here" "same" "$(cmp -s "$w/want" "$record" && echo same || echo differs)"
+assert_eq "C13.13 and is not pushed" "seen afar" "$(shared knowledge/.seen/aaaa)"
+assert_eq "C13.13 nor is a new local item" "" "$(shared knowledge/mine.md)"
+assert_eq "C13.13 while the epic is" "# near" "$(shared epics/near.md)"
+
+push_to_board "$w" epics/far.md '# far'
+epic "$A" epics/near2.md '# near2'
+before=$(tip "$origin" se-board)
+sync_in "$A"
+assert_eq "C13.13 with the branch moved on, sync stops" "1" "$rc"
+assert_eq "C13.13 naming the file and the two ways out" \
+  "se board sync: knowledge/.seen/aaaa changed here and the branch carries it, so nothing was pushed. Put the file back as the branch has it, or take the folder off the branch (see the README)" \
+  "$err"
+assert_eq "C13.13 nothing is pushed" "$before" "$(tip "$origin" se-board)"
+assert_eq "C13.13 the changed file is as it was" "same" "$(cmp -s "$w/want" "$record" && echo same || echo differs)"
+assert_eq "C13.13 no stash entry is added" "" "$(git -C "$A" stash list)"
+assert_eq "C13.13 the epics of this run are committed here" "# near2" "$(git -C "$A" show se-board:epics/near2.md)"
+rm "$record"
+sync_in "$A"
+assert_eq "C13.13 a deleted carried file stops it too" "1" "$rc"
+assert_contains "C13.13 and is named" "$err" "knowledge/.seen/aaaa changed here"
+git -C "$A/.se" checkout -q -- knowledge/.seen/aaaa
+sync_in "$A"
+assert_eq "C13.13 put back, the sync goes through" "0" "$rc"
+assert_eq "C13.13 and pushes" "# near2" "$(shared epics/near2.md)"
+
+push_to_board "$w" epics/x.md '# X from afar'
+epic "$A" epics/x.md '# X from here'
+sync_in "$A"
+assert_eq "C13.7 a sync that stops on a conflict still exits 1" "1" "$rc"
+assert_eq "C13.7 and still says the line once" "$carries" "$out"
+
+world kelvin
+kf="$(printf '\342\204\252nowledge')"
+epic "$A" epics/x.md '# X'
+epic "$A" ids 'x 1'
+sync_in "$A"
+push_to_board "$w" "$kf/far.md" 'from afar'
+sync_in "$A"
+assert_eq "C13.12 a folder spelt with the Kelvin sign: sync exits 0" "0" "$rc"
+assert_contains "C13.12 and says the branch carries one" "$out" "$carries"
+epic "$A" knowledge/mine.md 'mine'
+epic "$A" "$kf/mine2.md" 'mine too'
+sync_in "$A"
+assert_eq "C13.12 the sync after a local item exits 0" "0" "$rc"
+assert_eq "C13.12 and no local item is saved" "epics/x.md
+ids
+$kf/far.md" "$(git -C "$origin" -c core.quotePath=false ls-tree -r --name-only se-board)"
+assert_eq "C13.12 nor committed here" "epics/x.md
+ids
+$kf/far.md" "$(git -C "$A" -c core.quotePath=false ls-tree -r --name-only se-board)"
+
+world clash
+epic "$A" epics/x.md '# X'
+sync_in "$A"
+epic "$A" knowledge/mine.md 'my own'
+push_to_board "$w" knowledge/mine.md 'theirs'
+before=$(tip "$origin" se-board)
+clash="se board sync: the se-board branch brings knowledge/mine.md, which is also a file of your own, so nothing was pushed. Move yours aside, or take the folder off the branch (see the README)"
+sync_in "$A"
+assert_eq "C13.14 a file of your own under the branch's name stops sync" "1" "$rc"
+assert_eq "C13.14 with a plain line naming it" "$clash" "$err"
+assert_eq "C13.14 your file is untouched" "my own" "$(read_file "$A/.se/knowledge/mine.md")"
+assert_eq "C13.14 nothing is pushed" "$before" "$(tip "$origin" se-board)"
+# the first sync of a plain folder must not swap yours for theirs either
+clone "$w" C
+epic "$w/C" knowledge/mine.md 'C own'
+sync_in "$w/C"
+assert_eq "C13.14 on a first sync too" "1" "$rc"
+assert_eq "C13.14 with the same line" "$clash" "$err"
+assert_eq "C13.14 and the file stays where it was" "C own" "$(read_file "$w/C/.se/knowledge/mine.md")"
+assert_eq "C13.14 with nothing set aside" "no" "$([ -e "$w/C/.se.local" ] && echo yes || echo no)"
+
+for var in GIT_ICASE_PATHSPECS GIT_GLOB_PATHSPECS; do
+  world "set-$var"
+  epic "$A" epics/x.md '# X'
+  epic "$A" ids 'x 1'
+  know "$A"
+  export "$var=1"
+  sync_in "$A"
+  unset "$var"
+  assert_eq "C13.16 with $var=1 sync exits 0" "0" "$rc"
+  assert_eq "C13.16 with $var=1 the epics are saved and no knowledge file" "$only_shared" "$(on_branch)"
+done
+
+# With the name ignored git itself overwrites the file on a rebase, so only the check stops it.
+world clashignored
+epic "$A" epics/x.md '# X'
+sync_in "$A"
+printf 'knowledge/\n' >> "$A/.git/info/exclude"
+epic "$A" knowledge/mine.md 'my own'
+push_to_board "$w" knowledge/mine.md 'theirs'
+sync_in "$A"
+assert_eq "C13.17 with knowledge/ ignored, a later sync bringing your file's name stops" "1" "$rc"
+assert_contains "C13.17 naming it" "$err" "the se-board branch brings knowledge/mine.md"
+assert_eq "C13.17 and your file keeps its content" "my own" "$(read_file "$A/.se/knowledge/mine.md")"
+
+world same
+epic "$A" epics/x.md '# X'
+sync_in "$A"
+push_to_board "$w" knowledge/mine.md 'the same'
+epic "$B" knowledge/mine.md 'the same'
+sync_in "$B"
+assert_eq "C13.18 a first sync with a file byte for byte the branch's goes through" "0" "$rc"
+assert_eq "C13.18 and the file is there" "the same" "$(read_file "$B/.se/knowledge/mine.md")"
+
+# Every tool of this machine but python.
+nopy="$tmpdir/nopython"
+mkdir "$nopy"
+for f in /bin/* /usr/bin/* "$(command -v git)"; do
+  case "${f##*/}" in python*) ;; *) ln -sf "$f" "$nopy/${f##*/}" ;; esac
+done
+snapshot() { # repo
+  git -C "$1/.se" ls-files -s
+  git -C "$1/.se" status --porcelain -uall
+  tip "$1" se-board
+  tip "$origin" se-board
+  (cd "$1/.se" && find . -type f ! -name .git -exec cksum {} + | sort)
+}
+world nopy
+epic "$A" epics/x.md '# X'
+sync_in "$A"
+epic "$A" epics/y.md '# Y'
+know "$A"
+before=$(snapshot "$A")
+PATH="$tmpdir/fakebin:$nopy" sync_in "$A"
+assert_eq "C13.19 without python3 sync stops with one line saying it needs it" \
+  "1 se board sync: needs python3" "$rc $err$out"
+assert_eq "C13.19 and changes nothing: index, branch and .se" "$before" "$(snapshot "$A")"
+epic "$B" epics/z.md '# Z'
+rm -rf "$B/.se/knowledge"
+PATH="$tmpdir/fakebin:$nopy" sync_in "$B"
+assert_eq "C13.19 a plain folder stays plain" "1 no # Z" \
+  "$rc $([ -e "$B/.se/.git" ] && echo yes || echo no) $(read_file "$B/.se/epics/z.md")"
+
 # --- usage and help ---
 (cd "$A" && "$se" board sync extra >/dev/null 2>&1)
 assert_eq "an extra argument exits 2" "2" "$?"
 assert_contains "help names sync" "$("$se" help)" "board sync"
+assert_contains "C13.15 se help says sync leaves the knowledge base here" \
+  "$("$se" help | tr '\n' ' ' | tr -s ' ')" "The knowledge base (.se/knowledge/) is left out and stays on this machine."
 
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

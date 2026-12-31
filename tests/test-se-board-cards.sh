@@ -845,6 +845,33 @@ assert_eq "reads that find a stale lock leave one line per card" "8" "$(grep -c 
 assert_eq "and no card has two numbers" "" "$(cut -f2,3 "$taken/.se/ids" | sort | uniq -d)"
 assert_eq "and no lock is left" "" "$(ls -d "$taken/.se/"ids.lock* 2>/dev/null)"
 
+# One round can pass by luck of timing; five rarely do.
+twice=""
+for round in 1 2 3 4 5; do
+  again="$tmpdir/takeover-$round"
+  new_repo "$again"
+  mkdir -p "$again/.se/epics"
+  for n in 1 2 3 4 5 6 7 8; do printf '# Idea %s\n' "$n" > "$again/.se/epics/idea-$n.md"; done
+  mkdir "$again/.se/ids.lock"
+  touch -t 202601010101 "$again/.se/ids.lock"
+  for n in 1 2 3 4 5 6 7 8; do run "$again" --records > /dev/null & done
+  wait
+  twice="$twice$(grep -c . "$again/.se/ids") "
+done
+assert_eq "C22.1 five rounds of eight reads at a stale lock each leave one line per card" "8 8 8 8 8 " "$twice"
+
+# A waiter that died while it was removing a stale lock leaves its own folder behind.
+dead="$tmpdir/dead-breaker"
+new_repo "$dead"
+mkdir -p "$dead/.se/epics"
+printf '# Waiting\n' > "$dead/.se/epics/waiting.md"
+mkdir "$dead/.se/ids.lock" "$dead/.se/ids.lock.breaking"
+touch -t 202601010101 "$dead/.se/ids.lock" "$dead/.se/ids.lock.breaking"
+run "$dead" --records > /dev/null
+assert_eq "C22.2 a read still gives the card its id past a folder a dead waiter left" \
+  "1${t}epic${t}waiting" "$(cat "$dead/.se/ids" 2>/dev/null)"
+assert_eq "C22.2 and no lock folder is left" "" "$(ls -d "$dead/.se/"ids.lock* 2>/dev/null)"
+
 # --- an ids file with no final newline -------------------------------------------------
 
 nl="$tmpdir/newline"

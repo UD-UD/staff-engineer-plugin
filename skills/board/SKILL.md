@@ -97,7 +97,8 @@ Show the list and **wait for the user's yes** before writing it.
 
 `"${CLAUDE_PLUGIN_ROOT}/scripts/se" board sync` saves this project's `.se/`
 folder to a `se-board` branch of its GitHub repository, so cloud sessions and
-other machines see the same epics.
+other machines see the same epics. The knowledge base (`.se/knowledge/`) is left
+out and stays on this machine.
 
 The first time in a project, tell the user that branch will appear there and
 wait for their yes. After that, run it when they ask, and offer it in one line

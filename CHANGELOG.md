@@ -6,6 +6,8 @@ release first.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-31
+
 ### Added
 
 - Project board: `se board` shows a project's epics and tasks in six columns
@@ -31,7 +33,7 @@ release first.
   its repository, so cloud sessions and other machines see the same epics.
   It never forces a push, and when two machines changed the same line it
   stops with nothing lost. Until it is run in a project, nothing leaves the
-  machine.
+  machine. The knowledge base in `.se/knowledge/` is left out of the sync.
 - `/se:board`: write down an idea, break an epic into tasks, and open or
   read the board when asked.
 - Every card has a short id such as `SE-002` that is never used again. The
@@ -59,6 +61,35 @@ release first.
 - Say "work on SE-002" in a session and it does that card's next step, with
   every approval gate kept. A follow-up found mid-work is offered as a new
   idea.
+- `facts`, a knowledge base for each project: one small file per confirmed
+  pitfall or behaviour in `.se/knowledge/`, a git-ignored folder in the main
+  checkout that every worktree shares. Verbs: `about`, `list`, `add`,
+  `confirm`, `close`, `reopen`, `guard`, `check`. `check` fails for a
+  guarding test the branch itself removed, or one the base branch had and
+  lost; a test that only another worktree has is a note. `guard --keep`
+  leaves in place the guards `check` does not fail. A relative path is read
+  from the current folder. No item without evidence; agents only propose; a
+  closed item stays on file.
+- A hook shows an agent what is on record for a file the first time it reads
+  or edits it, with the edit tools or a shell command that names the file,
+  once per file. Nothing is added to session start, and nothing is shown
+  from a knowledge folder that git tracks, in the project or on the board's
+  `se-board` branch: it came with the repository. `facts about` prints
+  nothing from such a folder either, and `facts check` compares nothing,
+  or stops with exit 2 when the folder also holds items of your own.
+- `se cases`: exits 1 when a case in `docs/plan/<branch>.cases.md` is not
+  named on a line the branch added to a test file, and 2 on a list line
+  under a step that is not a case. A file under `docs/` or a build service's
+  folder (`.github/` and the like) never counts as a test.
+- Case lists. A plan gets a cases file beside it: a short list per step of
+  the bad inputs, unusual states, failures and environments that must hold.
+  A builder writes a failing test for each before the code.
+- The `peer` agent, on Fable. `/se:pr` stops a branch that removes the test
+  guarding a confirmed behaviour, and the peer rules, with cited facts,
+  whether the removal makes sense. If another test still guards the
+  behaviour, only its guard is replaced.
+- The inquisitor has a cases mode: a blind hunt for the cases a plan's steps
+  must hold under.
 
 ### Changed
 
@@ -67,6 +98,18 @@ release first.
   ready for a builder.
 - The status view prints one line pointing at `se board` when the project
   has epics, and one line under each worktree that is a card.
+- `/se:plan` is "discuss first, write once": objective, homework, a short
+  grill round as a fixed step, findings and the plan in chat, then one write
+  when the discussion is concluded and one page when the plan is ready for
+  approval. It used to make a page as soon as it had a plan to show.
+- Principle 4 gains one line: "Discuss first; write docs once concluded."
+- `/se:pr` runs `se cases` and `facts check` before a pull request, and
+  offers what the review found as pitfalls for the owner to confirm.
+- Reviewers are told to leave the knowledge base and the case lists
+  unopened, and a hook refuses them the read and the `facts` and `se cases`
+  commands, so a review is not steered for or against the work.
+- The explainer agent says when a page is right: for something nearly
+  decided or made to be looked at, not for a point still under discussion.
 
 ## [0.6.0] - 2026-12-23
 

@@ -1,6 +1,6 @@
 ---
 name: check-sins
-description: Check sins - "check sins", "attack this plan", "try to break this", "red-team this", or when plan/pr offer an adversarial pass. Delegates a plan or branch change to the inquisitor agent, which assumes it is broken and reports cited sins, what held, and a verdict.
+description: Check sins - "check sins", "attack this plan", "try to break this", "red-team this", or when plan/pr offer an adversarial pass. Delegates a plan or branch change to the inquisitor agent, which assumes it is broken and reports cited sins, what held, and a verdict. Also runs the blind case hunt the plan skill asks for (cases mode).
 ---
 
 # Check Sins
@@ -10,6 +10,20 @@ asks a fresh agent to prove how. It orchestrates only: the attack method and
 the category definitions (Mortal sin, Venial sin, Unconfessed sin, Clean, and
 the DAMNED / PENANCE / ABSOLVED verdict) live in the **inquisitor** agent.
 
+## Cases mode
+
+This mode is used by the `plan` skill to list the cases each plan step must
+hold under. It is not an attack with a verdict: do only what is here, and none
+of the steps under Process.
+
+Pass the **inquisitor** agent only: the mode (`cases`), the plan text or path,
+and the repo path. Nothing from the conversation, the knowledge store or the
+grill answers.
+
+Return the inquisitor's list to the caller as it is. No page from the
+explainer, no act / accept / reject round, no Codex half. If the agent is
+unavailable, say so and stop: do not write the list yourself.
+
 ## Process
 
 ### 1. Pick the mode and target
@@ -18,8 +32,11 @@ the DAMNED / PENANCE / ABSOLVED verdict) live in the **inquisitor** agent.
   `docs/plan/<flattened-branch>.md` (every character outside `[A-Za-z0-9._-]`
   in the branch name replaced by `-`, same rule as the `plan` skill), or the
   same name under `docs/plan/archive/` once the PR step has filed it.
-- **Change mode** — branch work: `git diff <base>...HEAD` plus uncommitted
-  work (`git diff`, `git diff --staged`, untracked files that belong to it).
+- **Change mode** — branch work:
+  `git diff <base>...HEAD -- . ':(exclude)*.cases.md'` plus uncommitted work
+  (`git diff` and `git diff --staged` with the same `-- . ':(exclude)*.cases.md'`,
+  untracked files that belong to it). The exclude keeps the case lists away
+  from the inquisitor.
 
 If the user names a target, use it. If the mode is ambiguous, ask once. If the
 target is empty (no plan, empty diff), say so and stop.
@@ -33,7 +50,8 @@ Pass the **inquisitor** agent bundled with this plugin only the artifacts:
 - the mode;
 - the plan text or path, or the diff command;
 - in change mode, the untracked paths that belong to the change (`git diff`
-  never shows them, so without this list new files go unattacked);
+  never shows them, so without this list new files go unattacked), never a
+  `*.cases.md` file;
 - the plan file path, if one exists;
 - the repo path.
 

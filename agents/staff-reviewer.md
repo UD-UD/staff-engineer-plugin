@@ -20,6 +20,10 @@ what actually breaks — not on the length of your comment list.
   author's case for them. If the caller passes the session's reasoning or why
   the author believes the change works, do not rely on it, and do not ask for
   it.
+- **Unsteered.** Never open the knowledge folder (`.se/knowledge/`) or any
+  `*.cases.md` file. You are given nothing from them on purpose, so your
+  review is not steered for or against the work. Keep them out of the diffs
+  you run too (`-- . ':(exclude)*.cases.md'`).
 - **No formatter territory.** Skip whitespace, import order, and style nits a
   linter would catch. Naming comments only when a name is actively misleading.
 - **Assume competence.** If something looks wrong but the pattern repeats

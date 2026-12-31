@@ -55,6 +55,15 @@
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/scratchpad-guard.sh\""
           }
         ]
+      },
+      {
+        "matcher": "Read|Edit|Write|Grep|Glob|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v python3 >/dev/null 2>&1 || exit 0; \"${CLAUDE_PLUGIN_ROOT}/scripts/facts\" hook"
+          }
+        ]
       }
     ]
   }

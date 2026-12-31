@@ -4,10 +4,10 @@
 
 <br><br>
 
-![version](https://img.shields.io/badge/version-0.6.0-1D6FA5)
+![version](https://img.shields.io/badge/version-0.7.0-1D6FA5)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-plugin-1C2733)
 ![skills](https://img.shields.io/badge/skills-14-8CC8F0)
-![agents](https://img.shields.io/badge/agents-4-A78BD4)
+![agents](https://img.shields.io/badge/agents-5-A78BD4)
 ![zero LLM CLI](https://img.shields.io/badge/se%20CLI-zero%20LLM-2C7A52)
 [![tests](https://img.shields.io/github/actions/workflow/status/UD-UD/staff-engineer-plugin/test.yml?branch=main&label=tests)](https://github.com/UD-UD/staff-engineer-plugin/actions/workflows/test.yml)
 
@@ -32,9 +32,9 @@ merged PR, and nothing (not even the AI's own habits) can shortcut it.
 |---|---|
 | **Principles** | 10 rules injected into context at every session start, resume, and compaction: think before coding, simplicity first, surgical changes, goal-driven execution (every stage boundary waits for your approval), SOLID by default, tests are the holy grail, no agent authorship in commits, project organization, respected code, quiet execution |
 | **Skills** | The workflow verbs, invoked as `/se:<name>` or auto-triggered when the moment matches |
-| **Agents** | Parallel **Sonnet builders** implement independent plan steps; a read-only **staff-reviewer** hunts verified bugs with no memory of writing the code; a read-only **inquisitor** assumes a plan or change is broken and tries to prove how; a plain-English **explainer** publishes plans and reviews as readable artifact pages |
+| **Agents** | Parallel **Sonnet builders** implement independent plan steps; a read-only **staff-reviewer** hunts verified bugs with no memory of writing the code; a read-only **inquisitor** assumes a plan or change is broken and tries to prove how; a plain-English **explainer** publishes plans and reviews as readable artifact pages; a read-only **peer** on Fable rules on a pull request that removes the test guarding a recorded behaviour |
 | **Hooks** | Shell guardrails on every git command — they cannot be argued with |
-| **CLI** | `se` — the deterministic workflow CLI: the status board plus `env` / `baseline` / `teardown` / `debt`, all built from durable on-disk state; zero tokens, correct right after a reboot |
+| **CLI** | `se` — the deterministic workflow CLI: the status board plus `env` / `baseline` / `teardown` / `debt` / `cases`, all built from durable on-disk state; zero tokens, correct right after a reboot. Beside it, `facts`: the project's knowledge base, also zero tokens |
 
 ## Install
 
@@ -168,23 +168,33 @@ gitGraph
    post-create hooks — **exclusive** ports/DBs so five worktrees run in
    parallel without fighting), and `se baseline` captures the test baseline
    before any code changes.
-3. **`/se:plan`** — assumptions stated out loud, 2–3 approaches weighed,
-   non-goals listed, nothing speculative. Approved plans land in
-   `docs/plan/<branch>.md` ending in a **wave-grouped TODO checklist** that
-   gates implementation; decisions go to `docs/decisions/`. The
-   explainer agent publishes the plain-English version as an artifact page.
+3. **`/se:plan`** — discuss first, write once. You give the objective; it
+   does its homework (the code, past decisions, what `facts` has on record
+   for the files), then asks you a short round of numbered questions, each
+   with a recommended answer. Findings and the plan come in chat: 2–3
+   approaches weighed, non-goals listed, nothing speculative. The plan is
+   written once, when the discussion is concluded, and gets its
+   plain-English page once, when it is ready for your approval. Approved
+   plans land in `docs/plan/<branch>.md` ending in a **wave-grouped TODO
+   checklist** that gates implementation, beside a **cases file**: a short
+   list per step of the awkward cases that must hold. Decisions go to
+   `docs/decisions/`.
 4. **Build in waves** — each step of the current wave dispatches to its own
    **Sonnet builder** agent in parallel (disjoint file scopes, test-first,
    red → green). A `SubagentStart` hook hands every delegated agent a
-   principles digest, and reports come back capped at ten lines. The main
-   session orchestrates: verifies each report, ticks the TODO, launches the
-   next wave.
+   principles digest, and reports come back capped at ten lines. Each
+   builder gets its step's cases and writes a failing test for every one
+   before the code; `se cases` refuses to call a step done while a case has
+   no test. The first time an agent reads or edits a file, a hook shows it
+   what is on record for that file. The main session orchestrates: verifies each
+   report, ticks the TODO, launches the next wave.
 5. **`/se:review`** — the read-only staff-reviewer examines the diff with
    fresh eyes; only findings that survive verification get reported — one
    line each (`file:line` — defect — failure scenario — fix), ranked
    blocker / should-fix / consider. It also greps the living docs for
    anything the diff removes or renames, so a README never outlives the
-   feature it describes.
+   feature it describes. It is handed nothing from the knowledge base or the
+   case lists, so it is not steered for or against the work.
 6. **Mark the debt** — a deliberate shortcut or an approved SOLID exception
    leaves a `se-debt: <ceiling>, <upgrade trigger>` comment in the code;
    `se debt` greps them into a ledger and flags any with no trigger as rot
@@ -193,7 +203,12 @@ gitGraph
    is scanned for secrets and debug leftovers first) and a self-reviewed PR
    whose description leads with *why*. Its last commit files the branch's
    plan — and any other finished plan (`se plans`) — into
-   `docs/plan/archive/`, so `docs/plan/` only ever holds live work.
+   `docs/plan/archive/`, so `docs/plan/` only ever holds live work. Before
+   the PR, `se cases` and `facts check` must pass. A branch that removes the
+   test guarding a recorded behaviour is stopped, and a fresh **peer** agent
+   rules, with cited facts, whether the removal makes sense. What the review
+   found is offered to you as pitfalls to confirm, so the next plan starts
+   with them.
 8. **`se teardown <name>`** — after the merge, one command: refuses if the
    branch isn't merged or anything is unsaved, runs the pre-delete hooks,
    then removes worktree and branch. No force flag exists. It then names the
@@ -370,6 +385,8 @@ A ready card says how many waves it has.
 `~/.se/projects`, so `se board --all` prints every project on the machine and
 `se board open` shows them on one local page:
 
+<img src="assets/board-page.png" alt="The board page for a made-up shop project: six columns, Idea, Prioritised, Engineering ready, In progress, In review and Done. Each card shows its id and a line about where it stands; the card in progress shows its three waves with their step counts." width="100%">
+
 - One server ever runs. It holds one port (7373, or `SE_BOARD_PORT`), and a
   second one cannot start.
 - `se board open` opens a tab in your default browser only when none is open.
@@ -402,7 +419,64 @@ you run `se board sync` in a project. That saves the folder to a `se-board`
 branch of the project's repository and pushes it; a cloud session or another
 machine runs the same command and gets the same epics, ids and order. It never
 forces a push. If two machines changed the same line it stops, keeps yours and pushes
-nothing. The branch shows in the repository's branch list.
+nothing. The branch shows in the repository's branch list. The knowledge base
+(`.se/knowledge/`, below) is left out of the sync and stays on this machine.
+
+### One idea, from the board to a merge
+
+The board, the plan, the case list and the knowledge base are one flow. You
+decide at each line; `se` does the rest and waits for you at the next one.
+
+| | You | What happens |
+|---|---|---|
+| 1 | Write the idea down: `se board add "Show where a parcel is"` | A card in **Idea**, with an id that is never used again. |
+| 2 | `se board prioritise order-tracking`, and drag it to its place | **Prioritised**, in your order. |
+| 3 | Say "work on SH-006" in a session | A worktree named after the card. The plan starts from the idea's text: homework first (the code, past decisions, what `facts` has on record for the files), then a short round of questions, then the plan in chat. |
+| 4 | Approve the plan | The plan and its case list are written once. With a test plan, a file list and a check on every step, the card reads **Engineering ready**. |
+| 5 | Say go, one wave at a time | Each builder gets its step's cases and writes a failing test for every one. A hook shows it what is on record for each file it opens. The card is **In progress** and shows its waves. |
+| 6 | Read the review | A reviewer that was handed nothing from the case lists or the knowledge base. `se cases` and `facts check` must both pass. |
+| 7 | Approve the pull request | **In review**. If the branch removed a test that guards a recorded behaviour, a peer agent rules on it first. What the review found is offered to you as pitfalls to confirm, so the next plan starts with them. |
+| 8 | Merge, then `se teardown` | **Done**. The worktree and its branch are removed; nothing is forced. |
+
+### What the project remembers
+
+Two things make a builder's work come back with the awkward cases already
+handled. The **case list** names them before the code is written. The
+**knowledge base** carries them from one feature to the next.
+
+The knowledge base is one small file per item in `.se/knowledge/`, a
+git-ignored folder in the main checkout that every worktree shares:
+
+```text
+---
+id: backup-entry-is-a-link
+kind: pitfall
+status: confirmed
+about: ["scripts/se"]
+guards: []
+evidence: ["commit 8a2005f", "owner 2026-12-20"]
+since: 2026-12-20
+---
+A backup entry can be a linked file. Copy what it points to.
+```
+
+A **pitfall** is something that went wrong before in those files. A
+**behaviour** is something they already promise, with the test that guards
+it. Three rules: no item without evidence; agents only propose and you
+confirm; an item that stops being true is closed, never deleted.
+
+| `facts` verb | What it does |
+|---|---|
+| `about <path or word>` | The confirmed items for a file, or holding a word |
+| `list` | Every item, one line each |
+| `add` | Writes a proposed item (a candidate); refuses one without evidence |
+| `confirm <id>` / `close <id>` / `reopen <id>` | Your word, recorded |
+| `guard <id>` | Points a behaviour at the test that guards it now; `--keep` leaves the guards that are still there in place |
+| `check` | Exit 1 when the branch removed the test that guards a confirmed behaviour, or the base branch already lost it; a guard neither ever had is only listed |
+
+Nothing from it loads at session start. Agents get an item when they plan a
+change to its files and the first time they read or edit one of them, with
+the edit tools or a shell command that names the file.
 
 ### The guardrails in action
 
@@ -492,7 +566,7 @@ update only when the version changes.
 | `/se:setup` | Scaffold the standard layout + thin `CLAUDE.md` shim; adopts existing repos via a cleanup pass (worktree triage, CLAUDE.md migration, plan backfill, main baseline) |
 | `/se:worktree` | Start a feature: worktree, isolated env, baseline, plan; safe teardown after merge |
 | `/se:grill` | Interview the user in numbered rounds, each question with a recommended answer, until nothing about the design is left silently assumed; called by `plan` and `setup` |
-| `/se:plan` | Staff-engineer plan → `docs/plan/<branch>.md` with wave-grouped TODO |
+| `/se:plan` | Objective, homework, a short grill round, then the plan in chat; written once when the discussion is concluded → `docs/plan/<branch>.md` with wave-grouped TODO and a cases file |
 | `/se:check-sins` | Adversarial pass: the read-only inquisitor assumes a plan or branch change is broken and reports at most 5 cited sins (Mortal / Venial / Unconfessed), what held, and a verdict; offered by `plan` and `pr` |
 | `/se:review` | Verified-findings-only review of the working diff plus a plan-conformance check (delegates to staff-reviewer) |
 | `/se:test` | Testing discipline: regression-test-first, right level, never weaken a test, three named anti-patterns to avoid |
@@ -504,6 +578,8 @@ update only when the version changes.
 | `/se:handoff` | Leaving your desk: writes the plan's Handoff note, commits open work you have seen, runs `se handoff` to push and print the cloud route; in the cloud, hands back the same way |
 | `/se:retro` | User-invoked look-back at the session/branch; classifies each finding as mechanical (a guard rule, `se` verb, or test) or judgement (a principle or skill edit) |
 | `se` *(terminal)* | The deterministic status board — works with or without Claude running. `se env` / `se baseline` / `se teardown <name> [<name> …]` run the worktree skill's mechanical steps (config-driven env setup, baseline capture, safe removal of one or several worktrees — no pull needed first, with a checked backup of the files `worktree.json` lists under `backup`); `se debt` ledgers `se-debt:` markers; `se context` measures what every session loads at start (CLAUDE.md, imports, unscoped rule notes, the memory index) against Claude Code's limits; `se plans` lists finished plans waiting to be filed and plan drafts waiting to be built; `se deliverables` checks that the files a plan promises are committed; `se decisions` finds past decisions, checks new ones and splits an old single-file log; `se handoff` / `se pickup` push a branch to a cloud session and fast-forward its work back, refusing anything unsafe; `se codex` reports whether the Codex CLI is installed and logged in; `se board` shows cards in six computed columns (`next`, `card`, `rank`, `prefix`), for one project, for all (`--all`), or on one local page (`open`) — all zero LLM tokens |
+| `se cases` *(terminal)* | Is every case in the branch's cases file named on a line the branch added to a test file? Exit 1 lists the ones that are not |
+| `facts` *(terminal)* | The knowledge base: `about` · `list` · `add` · `confirm` · `close` · `reopen` · `guard` · `check` |
 
 **Optional Codex second opinion.** When the Codex CLI is installed and
 logged in (`se codex` says `ready`), `/se:plan`, `/se:pr`, `/se:review` and
@@ -571,11 +647,12 @@ staff-engineer-plugin/
 ├── .claude-plugin/          # plugin.json + marketplace.json
 ├── PRINCIPLES.md            # always-on principles (SessionStart hook cats this)
 ├── PRINCIPLES-SUBAGENT.md   # digest injected into every delegated agent
-├── scripts/se               # workflow CLI: status · env · baseline · teardown · debt · context · plans · deliverables · decisions · handoff · pickup · codex · board
+├── scripts/se               # workflow CLI: status · env · baseline · teardown · debt · context · plans · deliverables · cases · decisions · handoff · pickup · codex · board
+├── scripts/facts            # knowledge base CLI: about · list · add · confirm · close · reopen · guard · check · hook
 ├── skills/                  # setup · worktree · grill · plan · check-sins · review · test · debug · commit · pr · status · board · handoff · retro
 ├── board/                   # the one local board page: server.py (standard-library Python) · index.html · app.js · style.css
-├── agents/                  # builder (sonnet) · staff-reviewer · inquisitor · explainer (sonnet)
-├── hooks/                   # SessionStart + SubagentStart injections, se-on-path.sh, PreToolUse → git-guard.sh · confirm-guard.sh · scratchpad-guard.sh
+├── agents/                  # builder (sonnet) · staff-reviewer · inquisitor · explainer (sonnet) · peer (fable)
+├── hooks/                   # SessionStart + SubagentStart injections, se-on-path.sh, PreToolUse → git-guard.sh · confirm-guard.sh · scratchpad-guard.sh · facts hook
 ├── tests/                   # 283-assertion suite for the guards, the manifest, and every se verb
 ├── .github/workflows/       # the same suite on every push and PR (Ubuntu 24.04; on macOS, run it locally)
 └── assets/                  # README art
@@ -628,6 +705,79 @@ First draft, evolving fast. Honest edges:
 - `se teardown` and the board's merged detection need a real merge commit —
   a squashed or fast-forwarded branch reads as unmerged and is refused; use
   manual `git worktree remove` + `git branch -d` for those.
+- The knowledge base is git-ignored, so it is missing from cloud sessions
+  and other clones, and a full `git clean -x` deletes it. Its only history
+  is what each item's own file keeps. `se board sync` leaves it out too, so
+  a second machine builds its own.
+- A knowledge folder that git tracks is never shown to agents: it came with
+  the repository, so its items are not your word. Committing anything under
+  `.se/`, or adding it as a submodule, therefore turns the hook off for that
+  project, `facts about` prints nothing from it and `facts check` compares
+  nothing. The other `facts` commands still read such a folder when you run
+  them yourself. A name that differs from `.se` only by letter case counts
+  too, on any file system (`.SE`, or one written with a long s), and so
+  does a knowledge folder that is a git checkout of its own.
+- Once such a folder also holds an item of your own that no commit holds,
+  `facts check` stops with exit 2, names the tracked path, and the `pr`
+  skill opens no pull request: otherwise one tracked file would switch off
+  the check on tests that guard your own items. Read each file git tracks there
+  first: delete the ones you did not write (`git rm <path>`), and take your
+  own out of git but keep them (`git rm --cached <path>`), or do as the
+  next point describes for the board's branch. Then run it again. A file
+  that is only taken out of git stays in the folder and is shown as your
+  word from then on.
+- A commit you pull that tracks a file under the exact name of one of your
+  items replaces yours without a word, as git overwrites ignored files.
+  It takes someone who knows the item's name.
+- The same holds when the `se-board` branch carries a `knowledge` folder,
+  which only happens when someone pushed one there: `se board sync` says so
+  in one line and nothing from the folder is shown. To use the folder again,
+  read each file the branch brought, delete the ones that are not yours, and
+  take the rest off the branch (`git -C .se rm -r --cached knowledge`, commit,
+  sync). Whatever is left in the folder after that is shown as your word.
+  If that sync stops because the branch moved on meanwhile, move the files
+  you kept out of the folder, sync, and move them back.
+  While the branch carries the folder, a sync stops, pushing nothing, when
+  you changed one of the files it brought and the branch has moved on, or
+  when it brings a file under the name of one of your own.
+- `facts check` fails on any guarding test the base branch once had and no
+  longer has, whenever the commit that removed it was made. So a test the
+  base branch dropped long ago, and that one worktree wrote again under the
+  same name, fails on every other branch until that worktree merges.
+- A cloned repository can ship a `HEAD` file inside `.se`, which gives the
+  folder the shape of a git repository of its own, with a configuration
+  that can name a command to run. When the knowledge folder holds items,
+  `facts check` then asks git nothing from inside it, stops with exit 2 and
+  names the file: take it out of git (`git rm`) and run the check again.
+- A guard reached through a linked folder is followed as the link stood
+  where the branch forked. One whose link the base branch removed together
+  with the test is only listed, not failed.
+- One folder is shared by every worktree, so an item confirmed during
+  unfinished work is seen by every branch at once.
+- Reviewers are kept away from the knowledge base and the case lists by a
+  hook that refuses the read, and refuses `facts` and `se cases`, plus an
+  instruction. The hook sees only a shell command's text, so a broad
+  command (`cat docs/plan/*.md`, a search of the whole repo) can still
+  reach a case list, and so can a script that runs `facts` for them. It
+  errs towards refusing: a line that sets a variable to text that reads
+  like running `facts` (`MSG='see facts' git log`) is refused too. It is
+  a backstop against a reviewer reading too much, not a wall: a line built
+  to get round it can (`X=$(a; b) facts list`). A
+  reviewer of se itself cannot run `facts` by hand; it runs the tests.
+- The Codex second opinion is not kept from either: Codex reads the whole
+  repository, the case lists and the knowledge folder included.
+- `se cases` never counts a file under `docs/` or in a build service's own
+  folder (`.github/`, `.gitlab/`, `.circleci/`, `.buildkite/`). Otherwise it
+  takes a test file to be one with `test` or `spec` in its path
+  (`tests/x.sh`, `x.test.ts`, `x_test.go`, `XTest.java`). A project that
+  names its tests another way, or keeps them inside its source files, gets
+  every case reported as untested.
+- Every case is named in a test, and a reviewer reads the tests. What is
+  kept from reviewers is the list as a checklist, not the tests themselves.
+- "Discuss first, write once" is wording: no script can tell when a
+  discussion has concluded.
+- The `facts` hook runs on every read, edit, search and shell call and adds
+  30 to 75 ms to each.
 - The board page: right after the machine wakes from sleep the page takes a
   few seconds to reconnect, and `se board open` in that gap opens a second
   tab. A server left running across a plugin update is replaced on the

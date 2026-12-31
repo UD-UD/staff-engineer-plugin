@@ -78,6 +78,7 @@ implementation, one wave → the next, implementation → commit and PR,
 merge → teardown — say what is done, what comes next, and *wait* for an
 explicit go-ahead.
 
+- Discuss first; write docs once concluded.
 - Dispatching builder agents **is** implementation. The gate comes before
   the dispatch, not after the reports come back.
 - An approved plan approves the plan. It is not approval for the next

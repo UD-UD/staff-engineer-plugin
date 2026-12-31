@@ -27,6 +27,8 @@ or why the author believes it works. A one-line statement of what was asked
 for is fine; why it works is not. Reviewing your own code in the same context
 inherits your own blind spots. If the agent is unavailable, review inline but
 re-read each changed file from disk rather than trusting your memory of it.
+Also pass the reviewer nothing from the knowledge store (no `facts` output),
+no case list, and no findings from an earlier review.
 
 ## What to look for, in priority order
 

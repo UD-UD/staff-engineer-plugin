@@ -5,7 +5,7 @@
 # ~/.claude/projects session transcripts), so it is correct after a reboot.
 # Live claude processes are an optional overlay, never the source of truth.
 #
-# usage: se [status|env|baseline|teardown <name> [<name> …]|debt|deliverables|decisions|context|plans|handoff|pickup|codex|board|help]
+# usage: se [status|env|baseline|teardown <name> [<name> …]|debt|deliverables|cases|decisions|context|plans|handoff|pickup|codex|board|help]
 #
 #   SE_COLOR=auto|always|never
 #                     color the output; auto (default) colors only when
@@ -50,6 +50,25 @@
 #                     the repo, or a link). A folder is ok only when every
 #                     file in it is committed. Exit 1 when one is not ok; the
 #                     pr skill runs it before a PR.
+#   cases [--step <n>]
+#                     is every case in docs/plan/<branch>.cases.md (`## Step <n>`
+#                     headings, `- C<n>.<m> <text>` lines) named by its id on a
+#                     line this branch added to a test file (every line of a
+#                     new untracked file)? Renames git can see are followed and
+#                     whitespace-only changes ignored, so moving or re-indenting
+#                     an old line does not count; a file renamed and heavily
+#                     rewritten counts whole. A test file has
+#                     test, tests, spec, specs, e2e or __tests__ as a whole part
+#                     of its path (between / . _ -, any case), or a name ending
+#                     Test.<ext>, Tests.<ext> or Spec.<ext>. Committed or not,
+#                     untracked too; never ignored files, nor one under
+#                     docs/ or a build service's folder (.github, .gitlab,
+#                     .circleci, .buildkite). Lists the
+#                     ids that are not and exits 1, also when there is no base
+#                     branch to compare with; exit 2 for a malformed cases file,
+#                     which includes any list line under a step heading that
+#                     is not written as `- C<n>.<m> <text>`, and any other
+#                     line there that has a case id (any case).
 #   decisions [--all] [<words>]
 #                     past decisions, newest first, 20 at a time: from
 #                     docs/decisions/ (one file each) and from a single
@@ -144,6 +163,8 @@
 #                     or full path) keeps one off. Both work anywhere.
 #   board sync        keeps .se/ on a se-board branch of this repository: commits
 #                     your edits, takes in others' and pushes the branch to origin.
+#                     The knowledge base (.se/knowledge/) is left out and stays
+#                     on this machine.
 #   board open
 #   board stop
 #                     one board page for every project, in one browser tab: safe to
@@ -154,7 +175,7 @@
 set -u
 
 case "${1:-status}" in
-  status|env|baseline|teardown|debt|deliverables|decisions|context|plans|handoff|pickup|codex|board) ;;
+  status|env|baseline|teardown|debt|deliverables|cases|decisions|context|plans|handoff|pickup|codex|board) ;;
   help|-h|--help)
     # From line 2 to the first line that is not a comment, minus that line —
     # the usage block defines its own end, so editing it never silently
@@ -979,11 +1000,11 @@ is_branch_merged() {
 # lone leftover on main is the usual case.
 # The pr step files a plan into docs/plan/archive/ in the branch's last
 # commit, so a merged branch's plan is usually found there.
-plan_file_named() { # checkout-path branch -> path named for THIS branch, or nothing
-  local p=$1 b=$2 dir name
+plan_file_named() { # checkout-path branch [suffix] -> path named for THIS branch, or nothing
+  local p=$1 b=$2 ext=${3:-.md} dir name
   for dir in "$p/docs/plan" "$p/docs/plan/archive"; do
     for name in "$(printf '%s' "$b" | tr '/' '-')" "$(printf '%s' "$b" | sed 's/[^A-Za-z0-9._-]/-/g')"; do
-      [ -f "$dir/$name.md" ] && { printf '%s' "$dir/$name.md"; return 0; }
+      [ -f "$dir/$name$ext" ] && { printf '%s' "$dir/$name$ext"; return 0; }
     done
   done
   return 0
@@ -1085,7 +1106,8 @@ plan_backlog() {
   for f in "$dir"/*.md; do
     [ -f "$f" ] || continue
     name=$(basename "$f" .md)
-    case "$name" in [Rr][Ee][Aa][Dd][Mm][Ee]) continue ;; esac
+    # <branch>.cases.md sits beside a plan and is not one.
+    case "$name" in [Rr][Ee][Aa][Dd][Mm][Ee]|*.cases) continue ;; esac
     br=""
     while IFS=$'\t' read -r slash flat b; do
       if [ -n "$b" ] && { [ "$slash" = "$name" ] || [ "$flat" = "$name" ]; }; then
@@ -2278,6 +2300,206 @@ cmd_deliverables() {
   return 0
 }
 
+cmd_cases() { # [--step <n>]
+  local step="" branch file
+  if [ $# -gt 0 ]; then
+    if [ $# -ne 2 ] || [ "$1" != "--step" ] || [ -z "$2" ] || [ -n "${2//[0-9]/}" ]; then
+      echo "se cases: usage: se cases [--step <n>]" >&2
+      return 2
+    fi
+    step=$2
+  fi
+  branch=$(git -C "$root" branch --show-current 2>/dev/null)
+  if [ -z "$branch" ]; then
+    echo "se cases: detached HEAD, so there is no branch to check."
+    return 0
+  fi
+  if [ "$branch" = "$base" ]; then
+    echo "se cases: on the base branch ($base), so there is nothing to check."
+    return 0
+  fi
+  file=$(plan_file_named "$root" "$branch" .cases.md)
+  if [ -z "$file" ]; then
+    echo "No cases file for $branch (docs/plan/$(printf '%s' "$branch" | sed 's/[^A-Za-z0-9._-]/-/g').cases.md)."
+    return 0
+  fi
+  # -I: no module is loaded from the current folder or from PYTHONPATH
+  python3 -I - "$root" "$baseref" "$file" "$step" <<'PY'
+import os, re, shutil, stat, subprocess, sys, tempfile
+
+root, baseref, path, step = sys.argv[1:5]
+rel = os.path.relpath(path, root)
+
+
+def stop(message, code):
+    sys.stderr.write("se cases: %s\n" % message)
+    sys.exit(code)
+
+
+git_env = dict(os.environ)
+
+
+def git(*args):
+    r = subprocess.run(["git", "-C", root, "-c", "diff.autoRefreshIndex=true"] + list(args),
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=git_env)
+    return r.returncode, r.stdout
+
+
+def read(name):
+    with open(name, "rb") as fh:
+        return fh.read().decode("utf-8", "replace")
+
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+def plain(digits):  # 03 and 3 are the same step
+    return digits.lstrip("0") or "0"
+
+
+step = step and plain(step)
+cases, seen, current = [], set(), None
+for number, line in enumerate(read(path).lstrip("\ufeff").split("\n"), 1):
+    line = line.strip()
+    if re.match(r"#{1,2}(\s|$)", line):
+        heading = re.match(r"##\s+Step\s+([0-9]+)\b", line)
+        current = plain(heading.group(1)) if heading else None
+        continue
+    case = re.match(r"-\s+(C([0-9]+)\.[0-9]+)(?!\w|\.\w)(.*)$", line)
+    if not case:
+        # A case written another way must not be skipped without a word, so
+        # under a step heading an id may stand on a case line only, and every
+        # list line is a case.
+        if current is not None and (
+                re.match(r"([-*+]|[0-9]+[.)])\s", line) or re.search(
+                    r"(?<![A-Za-z0-9])[Cc][0-9]+\.[0-9]+(?![A-Za-z0-9])", line)):
+            stop("%s line %d: write a case as `- C<n>.<m> text`" % (rel, number), 2)
+        continue
+    ident, of_step, text = case.group(1), plain(case.group(2)), case.group(3).strip()
+    if ident in seen:
+        stop("%s line %d: duplicate id %s" % (rel, number, ident), 2)
+    if of_step != current:
+        stop("%s line %d: %s is not under a `## Step %s` heading" % (rel, number, ident, of_step), 2)
+    seen.add(ident)
+    cases.append((of_step, ident, text))
+
+if step:
+    cases = [c for c in cases if c[0] == step]
+if not cases:
+    print("Step %s has no cases in %s." % (step, rel) if step else "No cases in %s." % rel)
+    sys.exit(0)
+
+rc, out = git("merge-base", baseref, "HEAD")
+if rc:
+    stop("no base branch to compare with (looked for %s), so nothing was checked" % baseref, 1)
+since = out.decode().strip()
+
+
+def git_out(*args):
+    rc, out = git("--literal-pathspecs", *args)
+    if rc:
+        stop("git %s failed, so nothing was checked" % args[0], 1)
+    return out
+
+
+def names(*args):  # -z: names arrive as they are on disk, whatever core.quotePath says
+    return set(n for n in git_out(*args).split(b"\0") if n)
+
+
+tracked = names("diff", "--name-only", "--no-renames", "--no-relative", "-z", since, "--")
+untracked = names("ls-files", "--others", "--exclude-standard", "--full-name", "-z")
+
+
+def is_test(name):
+    # __tests__ splits to "tests" here, so it needs no entry of its own.
+    parts = set(re.split(r"[/._-]", name.lower()))
+    return bool(parts & {"test", "tests", "spec", "specs", "e2e"}
+                or re.search(r"(Test|Tests|Spec)\.[^./]+$", name))
+
+
+NOT_TESTS = (b"docs", b".github", b".gitlab", b".circleci", b".buildkite")
+
+
+def is_candidate(name):
+    # docs, and a build service's own folder: it runs the tests, it holds none
+    if (b"/" in name and name.split(b"/", 1)[0] in NOT_TESTS) or not is_test(name.decode("utf-8", "replace")):
+        return False
+    try:  # plain files only: git holds a link, not the file behind it
+        return stat.S_ISREG(os.lstat(os.path.join(os.fsencode(root), name)).st_mode)
+    except OSError:
+        return False
+
+
+def renames():  # new name -> old name
+    fields = iter(git_out("diff", "--name-status", "-M", "--no-relative", "-z", since, "--").split(b"\0"))
+    found = {}
+    for status in fields:
+        if status[:1] in (b"R", b"C"):
+            old = next(fields)
+            found[next(fields)] = old
+        elif status:
+            next(fields)
+    return found
+
+
+def added_lines(*paths):  # what the working tree holds that the base's did not
+    out = git_out("diff", "-U0", "--text", "--no-color", "--no-ext-diff", "--no-textconv",
+                  "-M", "--ignore-all-space", "--no-relative", since, "--", *paths)
+    added, in_hunk = [], False
+    for line in out.decode("utf-8", "replace").split("\n"):
+        if line.startswith("@@"):
+            in_hunk = True
+        elif line.startswith("diff "):
+            in_hunk = False
+        elif in_hunk and line.startswith("+"):
+            added.append(line[1:])
+    return "\n".join(added)
+
+
+# git sees a move that is not staged as a lost file and an untracked one. To
+# pair them, mark the untracked tests "to be added" in a copy of the index; the
+# real index is left alone.
+scratch = tempfile.TemporaryDirectory()
+new_tests = sorted(n for n in untracked if is_candidate(n))
+if new_tests:
+    index = os.path.join(root, os.fsdecode(git_out("rev-parse", "--git-path", "index").rstrip(b"\n")))
+    copy = os.path.join(scratch.name, "index")
+    if os.path.exists(index):
+        shutil.copy2(index, copy)  # keeps the time git compares files against
+    git_env["GIT_INDEX_FILE"] = copy
+    git_out("-c", "core.sparseCheckout=false", "add", "--intent-to-add", "--", *new_tests)
+renamed = renames()
+
+
+missing = list(cases)
+for name in sorted(tracked | untracked):
+    if not missing:
+        break
+    if not is_candidate(name):
+        continue
+    try:
+        if name in renamed:
+            body = added_lines(renamed[name], name)
+        elif name in untracked:
+            body = read(os.path.join(os.fsencode(root), name))
+        else:
+            body = added_lines(name)
+    except OSError:
+        continue
+    # A whole token: C5.1 is not C5.10, C5.1x, XC5.1 or C5.1.2.
+    missing = [c for c in missing
+               if not re.search(r"(?<!\w)(?<!\w\.)%s(?!\w|\.\w)" % re.escape(c[1]), body)]
+
+if not missing:
+    print("All %d cases are named in a test." % len(cases))
+    sys.exit(0)
+for _, ident, text in missing:
+    print(("%s %s" % (ident, text)).rstrip())
+print("%d of %d cases have no test" % (len(missing), len(cases)))
+sys.exit(1)
+PY
+}
+
 cmd_debt() {
   # Deterministic debt-marker ledger: `se-debt: <ceiling>, <upgrade trigger>`
   # left in a comment marks a deliberate shortcut. Only matched right after a
@@ -3041,9 +3263,10 @@ board_plan_waves() {
 }
 
 # The names of the finished plans filed on the base branch, one per line.
+# <branch>.cases.md is filed beside its plan and is not one.
 board_archived() {
   git -C "$main_checkout" ls-tree --name-only "$baseref" docs/plan/archive/ 2>/dev/null |
-    sed -n 's|^docs/plan/archive/\(.*\)\.md$|\1|p' | grep -vix readme
+    sed -n 's|^docs/plan/archive/\(.*\)\.md$|\1|p' | grep -vix readme | grep -v '\.cases$'
 }
 
 # True when one of them is filed under a name this task's worktree may have had.
@@ -3240,14 +3463,17 @@ board_lock_stale() { # folder
 
 board_ids_lock() {
   local dir="$main_checkout/.se" tries=0
-  local mine="$dir/ids.lock.$$"
+  local lock="$dir/ids.lock" breaking="$dir/ids.lock.breaking"
   mkdir -p "$dir" 2>/dev/null || return 1
-  until mkdir "$dir/ids.lock" 2>/dev/null; do
-    # Renaming lets only one waiter win. One that looked too early may have
-    # renamed the winner's new lock instead, so that one is put back.
-    if board_lock_stale "$dir/ids.lock" && mv "$dir/ids.lock" "$mine" 2>/dev/null; then
-      if board_lock_stale "$mine" || [ -e "$dir/ids.lock" ]; then rm -rf "$mine"
-      else mv "$mine" "$dir/ids.lock" 2>/dev/null
+  until mkdir "$lock" 2>/dev/null; do
+    # A stale lock is removed by one waiter at a time, which looks again once it
+    # is alone: by then another may have removed it, and the lock it sees is a
+    # new owner's. A waiter that died while removing leaves a stale folder too.
+    if board_lock_stale "$lock"; then
+      board_lock_stale "$breaking" && rmdir "$breaking" 2>/dev/null
+      if mkdir "$breaking" 2>/dev/null; then
+        board_lock_stale "$lock" && rm -rf "$lock"
+        rmdir "$breaking" 2>/dev/null
       fi
     fi
     tries=$((tries + 1))
@@ -4080,12 +4306,52 @@ board_attach() { # dir aside
   [ ! -d "$aside" ] || board_bring_in "$aside" "$dir"
 }
 
+# Of the NUL-separated paths on stdin, those in a knowledge folder, its name
+# folded as scripts/facts folds it (git's icase is ASCII only). "top" prints each
+# such folder once, "paths" every path; one a line.
+board_knowledge() { # top|paths
+  python3 -I -c '
+import sys
+seen = set()
+for path in sys.stdin.buffer.read().split(b"\0"):
+    top = path.split(b"/")[0]
+    if not path or top.decode("utf-8", "replace").casefold() != "knowledge":
+        continue
+    line = top if sys.argv[1] == "top" else path.replace(b"\n", b"?")
+    if line not in seen:
+        seen.add(line)
+        sys.stdout.buffer.write(line + b"\n")
+' "$1"
+}
+
+# Stops the sync when what the branch brings ($2: git arguments listing it) holds
+# a knowledge file where this machine has a different one of its own.
+board_knowledge_clash() { # repo folder ref same-is-fine-or-empty git-list-args...
+  local repo=$1 dir=$2 ref=$3 same=$4 paths p clash=""
+  shift 4
+  paths=$(set -o pipefail; git -C "$repo" "$@" | board_knowledge paths) || return 1
+  while IFS= read -r p; do
+    [ -n "$p" ] && { [ -e "$dir/$p" ] || [ -L "$dir/$p" ]; } || continue
+    [ -z "$same" ] || ! git -C "$repo" cat-file blob "$ref:$p" 2>/dev/null | cmp -s - "$dir/$p" || continue
+    clash="${clash:+$clash, }$p"
+  done <<< "$paths"
+  [ -z "$clash" ] && return 0
+  printf 'se board sync: the se-board branch brings %s, which is also a file of your own, so nothing was pushed. Move yours aside, or take the folder off the branch (see the README)\n' "$clash" >&2
+  return 1
+}
+
 cmd_board_sync() {
   local dir="$main_checkout/.se" aside="$main_checkout/.se.local"
   local fresh="" origin="" reachable="" made="" pulled="" push="" out rc paths f n=0 summary
+  local ref staged changed
   if [ $# -gt 0 ]; then
     echo "se board: unknown argument '$1' (try: se help)" >&2
     return 2
+  fi
+
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "se board sync: needs python3" >&2
+    return 1
   fi
 
   # Everything that could lose work is refused before anything changes.
@@ -4127,11 +4393,32 @@ cmd_board_sync() {
     esac
   fi
 
+  # A first sync would set your own knowledge file aside and put theirs in its place.
+  if [ -n "$fresh" ]; then
+    ref=refs/heads/se-board
+    git -C "$main_checkout" rev-parse -q --verify "$ref" >/dev/null || ref=refs/remotes/origin/se-board
+    if git -C "$main_checkout" rev-parse -q --verify "$ref" >/dev/null; then
+      board_knowledge_clash "$main_checkout" "$dir" "$ref" same-is-fine ls-tree -r -z --name-only "$ref" || return 1
+    fi
+  fi
+
   if [ -n "$fresh" ]; then board_attach "$dir" "$aside" || return 1; fi
   board_exclude
   board_exclude .se.local
 
   git -C "$dir" add -A || return 1
+  # The knowledge folder stays on this machine. Unstaged afterwards: an exclude
+  # pathspec makes add fail when the user's own ignore rules name the folder.
+  staged=$(set -o pipefail
+    git -C "$dir" diff --cached --no-renames --ignore-submodules=none --name-only -z |
+      board_knowledge top) || return 1
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    # The caller's pathspec settings are dropped: git refuses some of them
+    # together with literal, which would leave the folder staged.
+    (unset GIT_LITERAL_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS GIT_GLOB_PATHSPECS
+     git --literal-pathspecs -C "$dir" reset -q -- "$f") || return 1
+  done <<< "$staged"
   if ! git -C "$dir" diff --cached --quiet; then
     # No commit hooks: they are written for the project's code, and may add trailers.
     git -C "$dir" -c core.hooksPath=/dev/null commit -q -m 'board: sync' || return 1
@@ -4139,10 +4426,29 @@ cmd_board_sync() {
   fi
   [ -z "$made" ] || authorship_warning "$(claude_authored -1 "$made")"
 
+  for ref in HEAD refs/remotes/origin/se-board; do
+    if [ -n "$(git -C "$dir" ls-tree -z --name-only "$ref" 2>/dev/null | board_knowledge top)" ]; then
+      echo "se board sync: se-board carries a knowledge folder; it is not shown to agents"
+      break
+    fi
+  done
+
   if [ -n "$reachable" ]; then
     if git -C "$dir" rev-parse -q --verify refs/remotes/origin/se-board >/dev/null &&
        ! git -C "$dir" merge-base --is-ancestor refs/remotes/origin/se-board HEAD; then
       pulled=1
+      # A carried knowledge file is never committed, so a change to one would
+      # stop the rebase, and stashing it can leave conflict markers behind.
+      changed=$(set -o pipefail
+        git -C "$dir" -c diff.autoRefreshIndex=true diff --no-renames --name-only -z |
+          board_knowledge paths) || return 1
+      if [ -n "$changed" ]; then
+        printf 'se board sync: %s changed here and the branch carries it, so nothing was pushed. Put the file back as the branch has it, or take the folder off the branch (see the README)\n' \
+          "$(printf '%s\n' "$changed" | awk '{ printf "%s%s", sep, $0; sep = ", " }')" >&2
+        return 1
+      fi
+      board_knowledge_clash "$dir" "$dir" refs/remotes/origin/se-board "" \
+        diff --no-renames --name-only -z --diff-filter=A HEAD refs/remotes/origin/se-board || return 1
       if ! out=$(git -C "$dir" -c core.hooksPath=/dev/null -c rebase.autoStash=false \
           rebase -q refs/remotes/origin/se-board 2>&1); then
         paths=$(git -C "$dir" -c core.quotePath=false diff --name-only --diff-filter=U |
@@ -4212,6 +4518,7 @@ case "${1:-status}" in
   teardown) shift; cmd_teardown "$@" ;;
   debt)     cmd_debt ;;
   deliverables) cmd_deliverables; exit $? ;;
+  cases)    shift; cmd_cases "$@"; exit $? ;;
   decisions) shift; cmd_decisions "$@"; exit $? ;;
   context)  cmd_context ;;
   plans)    cmd_plans ;;
