@@ -3463,14 +3463,17 @@ board_lock_stale() { # folder
 
 board_ids_lock() {
   local dir="$main_checkout/.se" tries=0
-  local mine="$dir/ids.lock.$$"
+  local lock="$dir/ids.lock" breaking="$dir/ids.lock.breaking"
   mkdir -p "$dir" 2>/dev/null || return 1
-  until mkdir "$dir/ids.lock" 2>/dev/null; do
-    # Renaming lets only one waiter win. One that looked too early may have
-    # renamed the winner's new lock instead, so that one is put back.
-    if board_lock_stale "$dir/ids.lock" && mv "$dir/ids.lock" "$mine" 2>/dev/null; then
-      if board_lock_stale "$mine" || [ -e "$dir/ids.lock" ]; then rm -rf "$mine"
-      else mv "$mine" "$dir/ids.lock" 2>/dev/null
+  until mkdir "$lock" 2>/dev/null; do
+    # A stale lock is removed by one waiter at a time, which looks again once it
+    # is alone: by then another may have removed it, and the lock it sees is a
+    # new owner's. A waiter that died while removing leaves a stale folder too.
+    if board_lock_stale "$lock"; then
+      board_lock_stale "$breaking" && rmdir "$breaking" 2>/dev/null
+      if mkdir "$breaking" 2>/dev/null; then
+        board_lock_stale "$lock" && rm -rf "$lock"
+        rmdir "$breaking" 2>/dev/null
       fi
     fi
     tries=$((tries + 1))

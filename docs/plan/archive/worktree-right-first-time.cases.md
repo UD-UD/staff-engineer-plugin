@@ -217,3 +217,8 @@ Each case is named, by its id, in the test that proves it.
 ## Step 21
 
 - C21.1 the board does not count a cases file filed in `docs/plan/archive/` as an earlier finished plan
+
+## Step 22
+
+- C22.1 eight board reads at once that find a lock left by a dead run give every card one id, in each of five rounds
+- C22.2 a stale folder left by a waiter that died while it was removing a stale lock does not stop a read from giving ids, and no lock folder is left behind
