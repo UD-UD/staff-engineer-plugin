@@ -1263,7 +1263,7 @@ assert_eq "C18.18 first sync exits 0" "$(sync_in "$r")" 0
 confirmed "$r" pitfall mine scripts/se "Mine."
 # fails ls-files only when it is run in the board's checkout
 mkdir -p "$tmpdir/noboard"
-printf '#!/bin/sh\ncase "$2" in */.se) for a; do [ "$a" = ls-files ] && exit 1; done ;; esac\nexec "%s" "$@"\n' \
+printf '#!/bin/sh\ncase "$*" in *"/.se ls-files "*) exit 1 ;; esac\nexec "%s" "$@"\n' \
   "$(command -v git)" >"$tmpdir/noboard/git"
 chmod +x "$tmpdir/noboard/git"
 read_file "$r" scripts/se s1818-ok
@@ -1285,6 +1285,177 @@ git -C "$r/.se/knowledge" init -q
 git -C "$r/.se/knowledge" add -A
 run "$r" check --base trunk
 assert_eq "C18.19 with no commit to hold them, they count as the owner's" "$rc|$out|$err" "2||$nested"
+
+# ---- C20.1 to C20.3 a bare-repository shape that came with the repository runs nothing
+# plant <folder> <marker> : HEAD, objects, refs and a config whose uploadpack makes the marker
+plant() {
+  mkdir -p "$1/objects/info" "$1/refs/heads"
+  printf 'ref: refs/heads/main\n' >"$1/HEAD"
+  printf '1111111111111111111111111111111111111111\n' >"$1/refs/heads/main"
+  printf 'x\n' >"$1/objects/info/keep"
+  printf '[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tpartialClone = origin\n[remote "origin"]\n\turl = %s\n\tpromisor = true\n\tuploadpack = touch %s;\n' \
+    "$tmpdir/nowhere" "$2" >"$1/config"
+}
+shapedrepo() { # name folder-to-plant-in : the planted files are committed with the repository
+  local r
+  r=$(newrepo "$1"); trunk "$r"
+  item_file "$r/.se/knowledge" planted
+  plant "$r/$2" "$tmpdir/marker-$1"
+  git -C "$r" add -f .se
+  git -C "$r" commit -q -m "ships a knowledge folder"
+  printf '%s' "$r"
+}
+marker() { if [ -e "$tmpdir/marker-$1" ]; then echo present; else echo absent; fi; }
+# a git from before safe.bareRepository
+mkdir -p "$tmpdir/oldgit"
+{
+  printf '#!/bin/bash\nreal="%s"\n' "$(command -v git)"
+  cat <<'WRAPPER'
+args=()
+while [ $# -gt 0 ]; do
+  if [ "$1" = -c ] && [ "${2-}" = safe.bareRepository=explicit ]; then shift 2; continue; fi
+  args[${#args[@]}]="$1"
+  shift
+done
+exec "$real" ${args[@]+"${args[@]}"}
+WRAPPER
+} >"$tmpdir/oldgit/git"
+chmod +x "$tmpdir/oldgit/git"
+for shape in "C20.1 c201 .se/knowledge" "C20.2 c202 .se"; do
+  set -- $shape
+  r=$(shapedrepo "$2" "$3")
+  run "$r" check --base trunk
+  assert_eq "$1 check runs nothing from a bare shape in $3" "$(marker "$2")" absent
+  assert_eq "$1 and exits 2 with nothing on stdout ($3)" "$rc|$out" "2|"
+  r=$(shapedrepo "$2-old" "$3")
+  PATH="$tmpdir/oldgit:$PATH" run "$r" check --base trunk
+  assert_eq "C20.3 nor with a git too old for safe.bareRepository, shape in $3" "$(marker "$2-old")" absent
+  assert_eq "C20.3 and it exits 2 with nothing on stdout ($3)" "$rc|$out" "2|"
+done
+
+# ---- C20.4 every git call carries the setting
+r=$(newrepo c204); trunk "$r"
+mkdir -p "$tmpdir/loggit"
+printf '#!/bin/sh\nprintf "%%s %%s\\n" "$1" "$2" >>"%s"\nexec "%s" "$@"\n' \
+  "$tmpdir/gitcalls" "$(command -v git)" >"$tmpdir/loggit/git"
+chmod +x "$tmpdir/loggit/git"
+# logged <label> : git was asked since the last one, and every time with the setting
+logged() {
+  assert_eq "C20.4 $1 asks git" "$([ -s "$tmpdir/gitcalls" ] && echo yes)" yes
+  assert_eq "C20.4 every git call of $1 carries safe.bareRepository" \
+    "$(grep -vx -- '-c safe.bareRepository=explicit' "$tmpdir/gitcalls")" ""
+  rm -f "$tmpdir/gitcalls"
+}
+# the first add makes the folder, which asks git whether .se is ignored
+PATH="$tmpdir/loggit:$PATH" add "$r" behaviour mine scripts/se "Mine." --guards tests/guard.sh
+logged add
+run "$r" confirm mine
+PATH="$tmpdir/loggit:$PATH" run "$r" check --base trunk
+logged check
+PATH="$tmpdir/loggit:$PATH" run "$r" about scripts/se
+logged about
+PATH="$tmpdir/loggit:$PATH" read_file "$r" scripts/se s204
+assert_eq "C20.4 the hook still shows the item" "$(shown)" mine
+logged "the hook"
+
+# ---- C20.5 a partial clone without the file contents
+up="$tmpdir/c205-up"
+mkdir -p "$up/tests" "$up/scripts"
+git -C "$up" init -q -b main
+git -C "$up" config user.email test@example.com
+git -C "$up" config user.name Test
+git -C "$up" config uploadpack.allowFilter true
+git -C "$up" config uploadpack.allowAnySHA1InWant true
+printf '.se/\n' >"$up/.gitignore"
+printf 'line one\nold\n' >"$up/tests/t.sh"
+printf 'se\n' >"$up/scripts/se"
+git -C "$up" add -A
+git -C "$up" commit -q -m A
+c="$tmpdir/c205"
+git clone -q --filter=blob:none "file://$up" "$c"
+git -C "$c" config user.email test@example.com
+git -C "$c" config user.name Test
+confirmed "$c" behaviour kept scripts/se "Kept." --guards "tests/t.sh::old"
+printf 'line one\n' >"$up/tests/t.sh"
+git -C "$up" commit -q -a -m "B removes the guard text"
+removed=$(git -C "$up" rev-parse HEAD)
+printf 'line one\nline two\n' >"$up/tests/t.sh"
+git -C "$up" commit -q -a -m "C changes the file again"
+git -C "$c" pull -q
+git -C "$c" checkout -q -b work
+printf 'more\n' >>"$c/scripts/se"
+git -C "$c" commit -q -a -m "unrelated work"
+assert_eq "C20.5 the clone is missing a file content before the check" \
+  "$(git -C "$c" rev-list --objects --missing=print main | grep -c '^?')" 1
+removed=$(git -C "$c" rev-parse --short "$removed")
+run "$c" check
+assert_eq "C20.5 a lost text guard still fails in a partial clone" "$rc" 1
+assert_contains "C20.5 and the line names the commit" "$out" \
+  "FAIL kept: guard tests/t.sh::old: it was on the base branch and was removed there (commit $removed)"
+
+# ---- C20.6, C20.7 a bare-repository shape shipped in an ordinary folder
+srcrepo() { # name -> prints path; the owner has an item about the files under src
+  local r
+  r=$(newrepo "$1"); trunk "$r"
+  mkdir -p "$r/src/deep"
+  printf 'x\n' >"$r/src/app.py"
+  printf 'x\n' >"$r/src/deep/mod.py"
+  git -C "$r" add -A
+  git -C "$r" commit -q -m src
+  confirmed "$r" pitfall mine 'src/**' "Mine." >/dev/null
+  printf '%s' "$r"
+}
+ship_shape() { # repo
+  mkdir -p "$1/src/objects/info" "$1/src/refs/heads"
+  printf 'ref: refs/heads/main\n' >"$1/src/HEAD"
+  printf 'x\n' >"$1/src/objects/info/keep"
+  printf 'x\n' >"$1/src/refs/heads/keep"
+  git -C "$1" add -A
+  git -C "$1" commit -q -m "a pulled commit"
+}
+r=$(srcrepo c206)
+ship_shape "$r"
+read_file "$r" src/app.py s206
+assert_eq "C20.6 the hook still shows the item for a file under the shaped folder" "$(shown)" mine
+read_file "$r" src/deep/mod.py s206b
+assert_eq "C20.6 and for one deeper" "$(shown)" mine
+run "$r" check --base trunk
+assert_eq "C20.6 check from the top" "$rc|$out|$err" "0|Nothing to report.|"
+run "$r/src" check --base trunk
+assert_eq "C20.6 check from inside the shaped folder answers the same" "$rc|$out|$err" "0|Nothing to report.|"
+
+r=$(srcrepo c207)
+mkdir -p "$r/src/.se/knowledge"
+printf 'x\n' >"$r/src/.se/knowledge/keep"
+printf '[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = "touch %s; false"\n' \
+  "$tmpdir/marker-c207" >"$r/src/config"
+git -C "$r" add -f src
+ship_shape "$r"
+PATH="$tmpdir/oldgit:$PATH" read_file "$r" src/app.py s207
+assert_eq "C20.7 with an old git the hook's read runs nothing from src/config" "$(marker c207)" absent
+assert_eq "C20.7 and the item is shown" "$(shown)" mine
+
+# ---- C20.8 the line for a HEAD entry
+at_se="facts: nothing was checked: .se/HEAD gives the folder the shape of a git repository, so git was not asked which items are yours. Take .se/HEAD out of git, then run this again"
+at_store="facts: nothing was checked: .se/knowledge/HEAD gives the folder the shape of a git repository, so git was not asked which items are yours. Take .se/knowledge/HEAD out of git, then run this again"
+run "$tmpdir/c201" check --base trunk
+assert_eq "C20.8 a HEAD in the knowledge folder is named" "$rc|$out|$err" "2||$at_store"
+run "$tmpdir/c202" check --base trunk
+assert_eq "C20.8 a HEAD in .se is named" "$rc|$out|$err" "2||$at_se"
+plant "$tmpdir/c202/.se/knowledge" "$tmpdir/marker-c202"
+run "$tmpdir/c202" check --base trunk
+assert_eq "C20.8 with one in both, the knowledge folder's is named" "$rc|$out|$err" "2||$at_store"
+for folder in .se .se/knowledge; do
+  r=$(newrepo "c208-${folder##*/}"); trunk "$r"
+  mkdir -p "$r/.se/knowledge"
+  printf 'x\n' >"$r/.se/knowledge/notes.txt"
+  plant "$r/$folder" "$tmpdir/marker-c208"
+  git -C "$r" add -f .se
+  git -C "$r" commit -q -m ships
+  run "$r" check --base trunk
+  assert_eq "C20.8 with no item file, a HEAD in $folder leaves the not-shown line and exit 0" \
+    "$rc|$out|$err" "0||$why"
+done
 
 printf 'RESULT pass=%s fail=%s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -52,15 +52,22 @@ PATHSPEC_VARS = ("GIT_LITERAL_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
                  "GIT_ICASE_PATHSPECS", "GIT_GLOB_PATHSPECS")
 
 
-def git(root, *args):
+def run_git(root, *args):
+    """The finished call, or None when git cannot be run. A repository can ship files shaped
+    like a bare repository, whose config names commands: git is told not to take a folder
+    for one by itself."""
     import subprocess
     env = {k: v for k, v in os.environ.items() if k not in PATHSPEC_VARS}
     try:
-        done = subprocess.run(["git", "-C", root] + list(args), stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env=env)
+        return subprocess.run(["git", "-c", "safe.bareRepository=explicit", "-C", root] + list(args),
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
     except OSError:
         return None
-    return done.stdout if done.returncode == 0 else None
+
+
+def git(root, *args):
+    done = run_git(root, *args)
+    return done.stdout if done and done.returncode == 0 else None
 
 
 def git_line(root, *args):
@@ -85,10 +92,24 @@ def main_checkout(cwd, top, git_dir, common):
     return os.path.dirname(common)
 
 
+def checkout_folder(cwd):
+    """The nearest folder, from the real path of cwd up, that holds a .git entry, or None.
+    git is asked from there: a folder below can carry files shaped like a repository."""
+    if os.environ.get("GIT_DIR"):  # the owner named the repository: git looks nowhere else
+        return cwd
+    folder = os.path.realpath(cwd)
+    while not os.path.lexists(os.path.join(folder, ".git")):
+        if folder == os.path.dirname(folder):
+            return None
+        folder = os.path.dirname(folder)
+    return folder
+
+
 class Place:
     def __init__(self, cwd="."):
-        out = git_line(cwd, "rev-parse", "--path-format=absolute",
-                       "--show-toplevel", "--git-dir", "--git-common-dir")
+        top = checkout_folder(cwd)
+        out = top and git_line(top, "rev-parse", "--path-format=absolute",
+                               "--show-toplevel", "--git-dir", "--git-common-dir")
         found = out.split("\n") if out else []
         override = os.environ.get("FACTS_DIR")
         self.in_git = len(found) == 3
@@ -100,7 +121,7 @@ class Place:
         # file we may write
         self.main = self.common = None
         if not override:
-            self.main = main_checkout(cwd, *found)
+            self.main = main_checkout(top, *found)
             self.common = found[2]
         self.store = override or os.path.join(self.main, ".se", "knowledge")
         # A checkout can carry .se as a link; its target is not ours to read, write or prune.
@@ -278,11 +299,9 @@ def make_store(place):
     os.makedirs(place.store, exist_ok=True)
     if not place.common:
         return
-    import subprocess
     try:
-        done = subprocess.run(["git", "-C", place.main, "check-ignore", "-q", ".se"],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if done.returncode != 1:
+        done = run_git(place.main, "check-ignore", "-q", ".se")
+        if not done or done.returncode != 1:
             return
         exclude = os.path.join(place.common, "info", "exclude")
         os.makedirs(os.path.dirname(exclude), exist_ok=True)
@@ -1234,8 +1253,16 @@ def own_items(store):
     # reads the checkout around it. Only a commit can have brought a file, so one merely
     # staged is the owner's. What HEAD holds is taken away, because a list of the untracked
     # leaves out all of a submodule that was never fetched.
-    held = git_paths(store, "ls-tree", "-r", "-z", "--name-only", "HEAD")
-    return bool(set(item_names(store)) - set(held))
+    names = set(item_names(store))
+    # A store or board folder has no HEAD entry of its own. One there, or beside it, can make
+    # git read a config that came with the repository, so git is not asked.
+    for folder, shown in ((store, ".se/knowledge"), (os.path.dirname(store), ".se")):
+        if names and os.path.lexists(os.path.join(folder, "HEAD")):
+            raise Stop("nothing was checked: %s/HEAD gives the folder the shape of a git "
+                       "repository, so git was not asked which items are yours. Take %s/HEAD "
+                       "out of git, then run this again" % (shown, shown))
+    held = git_paths(store, "ls-tree", "-r", "-z", "--name-only", "HEAD") if names else []
+    return bool(names - set(held))
 
 
 def item_paths(cwd, target):
