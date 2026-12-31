@@ -110,31 +110,28 @@ would trip the guard on this repo. -->
 
 A result that kills the hypothesis moves you to the next one on the list.
 When every listed hypothesis is dead, go back to step 3 for a new ranked
-list. First, if `"${CLAUDE_PLUGIN_ROOT}/scripts/se" codex` (the plugin's own
-copy — `se` on PATH may be an older checkout) prints `codex: ready (...)` and
-exits 0, offer a Codex diagnosis: "Get a Codex diagnosis? Codex (OpenAI) gets
-a redacted note of the red command, the minimised repro, and the ruled-out
-hypotheses — and, while diagnosing, can read any file in this repo,
-including gitignored ones like `.env`." The read-only sandbox stops writes,
-not reads, so never call the hand-off redacted without that second half. If
-the repo holds secrets in files, say so in the offer. If it isn't ready, say
-nothing about Codex.
+list. First, if `"${CLAUDE_PLUGIN_ROOT}/scripts/se" consult` (the plugin's own
+copy — `se` on PATH may be an older checkout) exits 0, offer: "Consult Amp for
+a diagnosis?" Say that Amp gets a redacted note of the red command, the
+minimised repro and the ruled-out hypotheses, and can read a copy of the
+repository's tracked files, uncommitted edits included, plus new files git does
+not ignore, in a private thread on Amp's servers. If any of these hold secrets,
+say so in the offer. If it exits non-zero, say nothing about Amp. Codex is never
+offered: only when the user names it, after `"${CLAUDE_PLUGIN_ROOT}/scripts/se" consult codex` exits 0,
+add `--with codex`; if it is off or not ready, tell them.
 
-If the user accepts:
+If the user accepts, or names Codex:
 
 - The note passes the Redact rule first: no tokens, credentials, or customer
-  data. Codex gets no current theory, only what was ruled out.
-- Write the redacted input once to `scratchpad/codex-debug-input.md` and
-  remove any old `scratchpad/codex-debug.md`. Then run
-  `codex exec -s read-only -o scratchpad/codex-debug.md "<instruction to
-  diagnose the bug using scratchpad/codex-debug-input.md>"`. The instruction
-  says to read nothing else under `scratchpad/` — that is where the session's
-  own theory and probes live, and Codex can read them.
-- Check the exit status, and read the result only if this run wrote it. On
-  failure, say `Codex failed: <reason>` and fall back to step 3.
-- Codex diagnoses only (read-only sandbox). Its answer becomes a new
-  hypothesis on the step-3 list with a falsifiable prediction, tested here
-  like any other. The fix still lands via step 5 with a regression test.
+  data. No current theory goes over, only what was ruled out.
+- Write it once to `scratchpad/consult-debug-input.md`, then run
+  `"${CLAUDE_PLUGIN_ROOT}/scripts/consult" diagnose scratchpad/consult-debug-input.md`.
+- Exit 0: read the answer at the path on the last line printed. Otherwise say
+  `Consult failed: <reason>` and fall back to step 3.
+- It diagnoses only. Its answer becomes a new hypothesis on the step-3 list
+  with a falsifiable prediction, tested here like any other. The fix still
+  lands via step 5 with a regression test. When both ran, points keep their own
+  tag, `[amp]` or `[codex]`.
 
 **Done when:** the loop's result confirms or kills the hypothesis under
 test, and you know which. A confirmed hypothesis, whoever proposed it, moves
