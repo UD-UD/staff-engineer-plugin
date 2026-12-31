@@ -695,5 +695,63 @@ refused "C3.7 ANSI-C escaped flag" "$M1" "git commit \$'\\x2dn'"
 refused "C3.7 find -exec" "$M3" 'find . -exec git push -f \;'
 refused "C3.13 script piped into bash" "$M1" "echo 'git commit -n -m y' | bash"
 
+# --- Values the shell can still split, and programs that run their argument ---
+refused "C12.1 brace expansion as the value of -am" "$M1" 'git commit -am {x,--no-verify}'
+refused "C12.1 variable as the value of -am" "$M1" 'M="x --no-verify"; git commit -am $M'
+refused "C12.1 variable as the value of --message" "$M1" 'M="x --no-verify"; git commit --message $M'
+refused "C12.1 variable as the value of --author" "$M1" 'A="x --no-verify"; git commit --author $A -m y'
+refused "C12.1 variable as the value of push -o" "$M3" 'O="--force x"; git push -o $O'
+refused "C12.1 shell text taking a trailing argument as the value" "$M1" "bash -c 'git commit -m \$0' 'x --no-verify'"
+refused "C12.1 variable attached to -m" "$M1" 'M="x --no-verify"; git commit -m$M'
+refused "C12.1 glob as the value of -m" "$M1" 'head -n 5 x; git commit -m * '
+refused "C12.1 all arguments, which split inside quotes" "$M1" 'set -- x --no-verify; git commit -m "$@"'
+refused "C12.1 variable expanded into shell text" "$M1" 'M="x --no-verify"; bash -c "git commit -m \"$M\""'
+
+allowed "C12.2 message in a variable, alone" 'git commit -m "$msg"'
+allowed "C12.2 message in a variable after head -n" 'head -n 5 x; git commit -m "$msg"'
+allowed "C12.2 question mark in a quoted message" 'rm -f x && git commit -m "why does this fail?"'
+
+refused "C12.3 git command from a variable after a wrapper" "$M1" 'G="git commit"; timeout 60 $G --no-verify -m x'
+refused "C12.3 variable expanded into su -c" "$M1" 'G="git commit"; su -c "$G -n -m y"'
+
+refused "C12.4 ssh with a flag inside the message" "$M1" "ssh host git commit -m 'x --no-verify'"
+allowed "C12.4 ssh with a harmless message" "ssh host git commit -m 'fix the build'"
+allowed "C12.4 ssh's own -n is not the commit's" "ssh -n host git commit -m y"
+refused "C12.4 watch joins its arguments too" "$M1" "watch git commit -m 'x --no-verify'"
+
+allowed "C12.5 grep for a forced push" 'grep -rn "git push --force" skills/'
+allowed "C12.5 rg for a forced removal" "rg 'git worktree remove --force' ."
+allowed "C12.5 a note appended to a file" 'echo "never run git commit -n" >> notes.md'
+allowed "C12.5 log search" 'git log --grep="git push -f"'
+
+refused "C12.6 ssh" "$M1" "ssh h 'git commit -n -m y'"
+refused "C12.6 su -c" "$M3" "su -c 'git push -f'"
+refused "C12.6 trap" "$M1" "trap 'git commit -n -m y' EXIT"
+refused "C12.6 python3 -c" "$M1" "python3 -c \"os.system('git commit -n')\""
+
+# Beyond the cases: only a commit's message may hold a flag without being one.
+refused "flag text in a quoted --author value" "$M1" 'git commit --author "x --no-verify" -m y'
+refused "flag text in an attached --trailer value" "$M1" 'git commit --trailer="k: -n x" -m y'
+refused "flag text in a quoted push option" "$M3" 'git push -o "--force x" origin b'
+refused "flag text in a quoted path" "$M1" 'git commit -m y -- "a --no-verify"'
+refused "flag text in a variable set for the commit" "$M1" 'X="a -n b" git commit -m y'
+refused "flag text in a redirection target" "$M1" 'git commit -m y > "a -n b"'
+allowed "a harmless quoted author" 'head -n 5 x; git commit --author "Jo <j@x.dev>" -m y'
+allowed "the wrapper's own -n" 'nice -n 5 git commit -m y'
+
+refused "an alias defined on the line" "$M1" $'alias gc=\'git commit\'\ngc -n -m x'
+refused "an alias holding the flag" "$M1" $'alias -g NV=\'--no-verify\'\ngit commit NV -m x'
+refused "zsh =git" "$M1" '=git commit -n -m x'
+
+limits=$(awk '/^- / { n++ } n == 1' "$root/docs/status-and-limitations.md" | tr '\n' ' ' | tr -s ' ')
+assert_has "C12.7 the limits page names the programs that run their argument" "$limits" '`ssh`, `su`, `trap`, `python`'
+assert_has "C12.7 the limits page says other commands get the old reading alone" "$limits" 'that command alone'
+assert_has "C12.7 the limits page says what a splittable value does" "$limits" 'split or expand'
+assert_has "C12.7 the limits page names hooksPath as not caught" "$limits" 'core.hooksPath'
+case "$limits" in
+  *"as strictly as before"*) notok "C12.7 the limits page no longer says 'as strictly as before'" ;;
+  *) ok "C12.7 the limits page no longer says 'as strictly as before'" ;;
+esac
+
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

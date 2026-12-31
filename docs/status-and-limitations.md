@@ -5,18 +5,21 @@ First draft, evolving fast. Honest edges:
 - The git guard judges the hook-skipping and forcing flags per command: a
   flag on a neighbouring command, or inside a commit's quoted message, does
   not block. Shell text given to `bash -c`, `sh -c`, `zsh -c` or `eval` is
-  judged too. Where the text cannot be split with certainty (unbalanced
-  quotes, a backtick, `$(`, `<(`, a here-document, a name or option held in
-  a variable, `xargs`, a script piped into a shell, or the guard's own helper
-  failing) the old whole-line check runs, so a flag of another command can
-  still refuse that line. A git command written inside another program's
-  argument (`ssh`, `su -c`, `trap`, `python -c`) is judged as strictly as
-  before, which can refuse a harmless mention of a flag. Not caught, as
-  before: flags that arrive through a shell variable (`git commit $FLAG`,
-  `$g commit …`), an alias, and a forced push written as `+refspec`. The
-  guard's other rules (attribution, commits on `main`, debug tags and so on)
-  still read the whole line, and `git commit -F file` messages aren't
-  scanned.
+  judged too. A program that runs its argument (`ssh`, `su`, `trap`, `python`
+  and other interpreters, wrappers such as `sudo`, `timeout` or `find`) has
+  that argument judged as a command, which can refuse a harmless mention of a
+  flag. For any other command (`grep`, `echo`, `git log`) the old whole-line
+  reading applies to that command alone. The old whole-line check runs on the
+  whole line, so a flag of another command can still refuse it, when the text
+  cannot be split with certainty (unbalanced quotes, a backtick, `$(`, `<(`,
+  a here-document, `xargs`, a script piped into a shell, the guard's own
+  helper failing), when a command or git word comes from a variable, or when
+  a value can still be split or expand (an unquoted `$`, `{`, `*`, `?` or
+  `[`). Not caught: a flag that arrives only through a variable's content
+  when its text is not on the line, an alias, a forced push written as
+  `+refspec`, `-c core.hooksPath=...` and `HUSKY=0`. The guard's other rules
+  (attribution, commits on `main`, debug tags and so on) still read the whole
+  line, and `git commit -F file` messages aren't scanned.
 - The fallback to https is for GitHub only, when the SSH connection to
   github.com is refused or unreachable. It uses whatever credential the
   machine has saved. A rejected push is never tried again.
