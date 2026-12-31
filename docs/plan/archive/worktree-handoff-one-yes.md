@@ -269,7 +269,7 @@ Wave 6: One real trip and a review
   - Second try, from this worktree (a folder Claude Code trusts): `se handoff --start` printed `the cloud session for handoff-trial-20261231 is running: https://claude.ai/code/session_…` and kept the id; the board line showed the link.
   - The cloud session started on `claude/handoff-trial-20261231-m0qrg6`, switched to the branch as the prompt's new sentence says, did the one step, wrote its hand-back note and pushed to the branch, in about two minutes. Its commit carried the owner's name, not Claude's.
   - `se pickup`, again with SSH made to fail: fetched over https, `picked up 1 commit(s) from origin/handoff-trial-20261231`, printed the note and removed the kept link. Nothing was pasted at any point.
-- [ ] 9. Whole suite on the Mac and in CI, one review → verify: `bash tests/run.sh` with no new failures against the baseline of 3155 passing
+- [x] 9. Whole suite on the Mac and in CI, one review → verify: `bash tests/run.sh` with no new failures against the baseline of 3155 passing Done 2026-12-31: Mac `Total: pass=3935 fail=0`; CI on pull request 31 (Linux) `Total: pass=3931 fail=0`; one blind review with no blocker, its four findings fixed in steps 12 and 13.
 
 Wave 7 (parallel): Fixes from the review
 - [x] 12. The guard is never looser than the old whole-line check outside the two intended cases, and harmless searches the old check allowed are allowed again (blind review of 2026-12-31, items 1 to 3) → verify: new cases fail first, then pass; every existing guard case unchanged Done: 7 cases; compared with the old guard on 2,763 generated commands.
