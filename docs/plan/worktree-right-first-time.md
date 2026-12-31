@@ -392,7 +392,7 @@ malformed cases file.
   store shipped as a submodule counts, and it no longer depends on git's
   pathspec settings; the reviewer rule also knows `eval`, shell keywords,
   `-euo` clusters and a second command inside `$( )`; a test file the base
-  branch dropped before the item was recorded is not a lost guard;
+  branch dropped before the item was recorded is not a lost guard (taken out again in step 19);
   `guard --keep` says what it dropped and refuses to guess with no base
   branch; three tests that could not fail now can.
 - Creating the store adds `.se/` to the main checkout's `.git/info/exclude`
@@ -499,3 +499,6 @@ Wave 7: Findings from the review of the pushed branch
 - [x] 20. `facts check` runs nothing that a folder shipped inside `.se` names in a git config → verify: `se cases --step 20` exits 0; suite green
   - Done. Not in the owner's list: an automatic security check on the pushed commit of step 18 flagged it, and it was reproduced first. Files shipped inside `.se` that give it the shape of a git repository got a command from their `config` run by `facts check`. Now git is not asked from inside a folder that holds a `HEAD` entry, every git call refuses a repository found that way, and facts asks git from the nearest folder that holds a `.git` entry.
   - A blind review of the first fix found one regression and three gaps, all closed test-first: a setting that stopped git fetching made a lost text guard pass in a partial clone (taken out again); the same shape shipped in an ordinary folder hid the owner's items from the hook for files under it; the exit 2 line said the folder held the owner's items when it could not tell; an old git could still be made to run a command from such a folder. One more from the builder's notes: a repository named by `GIT_DIR` is still found. The second round was checked by tests, by undoing each fix and by the full suite (3,150 pass), not by another review.
+- [x] 21. Findings of the whole-branch review before the pull request → verify: `se cases --step 21` exits 0; suite green
+  - Done by the session, not a builder (three small changes, tests first). No blocker. The board counted a cases file filed in the archive as an earlier finished plan: it no longer does. The README's way out of the exit 2 stop left a shipped item in the folder as the owner's word: it now says to read each tracked file and delete the ones you did not write. One line in the link-walking code had no test that fails without it: it has one now (C19.5). The README also says that the Codex second opinion reads the case lists and the knowledge folder.
+  - Put to the owner, not changed: reviewers are refused the whole `.se/` folder, epics included, where the plan names the knowledge folder and the case lists; `facts add` and `facts confirm` say nothing when the project tracks something under `.se/`, so the first word is the exit 2 at the pull request step.

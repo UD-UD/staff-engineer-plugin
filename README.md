@@ -702,9 +702,12 @@ First draft, evolving fast. Honest edges:
 - Once such a folder also holds an item of your own that no commit holds,
   `facts check` stops with exit 2, names the tracked path, and the `pr`
   skill opens no pull request: otherwise one tracked file would switch off
-  the check on tests that guard your own items. Take that path out of git
-  (`git rm -r --cached <path>`, or as the next point describes for the
-  board's branch) and run it again.
+  the check on tests that guard your own items. Read each file git tracks there
+  first: delete the ones you did not write (`git rm <path>`), and take your
+  own out of git but keep them (`git rm --cached <path>`), or do as the
+  next point describes for the board's branch. Then run it again. A file
+  that is only taken out of git stays in the folder and is shown as your
+  word from then on.
 - A commit you pull that tracks a file under the exact name of one of your
   items replaces yours without a word, as git overwrites ignored files.
   It takes someone who knows the item's name.
@@ -743,6 +746,8 @@ First draft, evolving fast. Honest edges:
   a backstop against a reviewer reading too much, not a wall: a line built
   to get round it can (`X=$(a; b) facts list`). A
   reviewer of se itself cannot run `facts` by hand; it runs the tests.
+- The Codex second opinion is not kept from either: Codex reads the whole
+  repository, the case lists and the knowledge folder included.
 - `se cases` never counts a file under `docs/` or in a build service's own
   folder (`.github/`, `.gitlab/`, `.circleci/`, `.buildkite/`). Otherwise it
   takes a test file to be one with `test` or `spec` in its path

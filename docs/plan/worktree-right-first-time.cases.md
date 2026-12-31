@@ -200,6 +200,7 @@ Each case is named, by its id, in the test that proves it.
 - C19.2 a test the base branch dropped long ago and that only another worktree has written again under the same name passes in that worktree, fails on any other branch as lost on the base branch, and is a note again once the base branch has it
 - C19.3 `facts guard --keep` drops a guard the base branch lost by a commit dated before the item, as `facts check` fails it, and says what it dropped
 - C19.4 a guard reached through a linked folder (`tests` a link to `real`, the guard `tests/t.sh`) that the base branch lost fails as lost on the base branch and names the commit, as the same guard written `real/t.sh` does
+- C19.5 a guard the base branch dropped, whose folder later became a link that leaves the checkout, is still found lost on the base branch
 
 ## Step 20
 
@@ -212,3 +213,7 @@ Each case is named, by its id, in the test that proves it.
 - C20.7 with a git too old to know that setting, the hook's read of a file under such a folder runs no command its `config` names: git is asked from the nearest folder that holds a `.git` entry
 - C20.8 the exit 2 line for a `HEAD` entry names it (`.se/HEAD` or `.se/knowledge/HEAD`) and does not say the folder holds the owner's items; with no item file in the folder `facts check` exits 0
 - C20.9 with `GIT_DIR` and `GIT_WORK_TREE` naming a repository whose work tree holds no `.git` entry, facts still works there: the owner named the repository, so git is asked from the current folder
+
+## Step 21
+
+- C21.1 the board does not count a cases file filed in `docs/plan/archive/` as an earlier finished plan

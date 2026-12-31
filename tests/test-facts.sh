@@ -1006,6 +1006,18 @@ git -C "$r" checkout -q -b later
 run "$r" check --json
 assert_eq "C19.4 a test dropped before its folder became a link is still lost" \
   "$rc $(jget '[(g["guard"], g["commit"]) for g in d["lost_on_base"]]')" "1 [('tests/guard.sh', '$lost')]"
+r=$(newrepo c195)
+confirmed "$r" behaviour outward scripts/se "Its folder later became a link that leaves the checkout." --guards tests/guard.sh
+git -C "$r" rm -q tests/guard.sh
+git -C "$r" commit -q -m "drop the test"
+lost=$(git -C "$r" rev-parse --short HEAD)
+ln -s ../outside "$r/tests"
+git -C "$r" add -A
+git -C "$r" commit -q -m "tests becomes a link that leaves the checkout"
+git -C "$r" checkout -q -b later
+run "$r" check --json
+assert_eq "C19.5 a guard whose folder now links out of the checkout is still found lost" \
+  "$rc $(jget '[(g["guard"], g["commit"]) for g in d["lost_on_base"]]')" "1 [('tests/guard.sh', '$lost')]"
 
 # ---- C20.9 a repository named by GIT_DIR, with no .git entry in its work tree
 r=$(newrepo c209)
