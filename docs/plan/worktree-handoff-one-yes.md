@@ -130,13 +130,15 @@ status line for a branch handed to the cloud and `se pickup` print it as a claud
 fast-forward to it as today. Then, from where the checkout now stands, fetch the `claude/*`
 branches of `origin` (pruning the ones deleted there) and look at each tip that is not already in
 this checkout:
-   - it is **ours** when its copy of this branch's plan ends with a `### Handoff → local` note.
-     The cloud's branch is named after the session's title, so the note is what ties it to this
-     branch;
+   - it is **ours** when its copy of this branch's plan ends with a `### Handoff → local` note
+     that this checkout's plan does not have yet. The cloud's branch is named after the session's
+     title, so the new note is what ties it to this branch;
    - ours, and it holds this checkout's commit: a candidate. Exactly one candidate is
      fast-forwarded to; more than one are listed and nothing moves, also when one contains the
      other;
-   - ours, but it does not hold this checkout's commit: the two have diverged; say so and stop;
+   - ours, it does not hold this checkout's commit, but it holds the commit `origin/<branch>` is
+     at: the two have diverged; say so and stop. One that holds neither is left over from an
+     earlier round and is ignored;
    - not ours, but it goes past this checkout's commit: named in one line and left alone;
    - anything else: ignored.
    The upstream stays `origin/<branch>` and no local `claude/…` branch is made.
@@ -182,8 +184,8 @@ back to today's whole-line check, so it never becomes looser by failing.
 - `scripts/se` — changed: the connection helper, `handoff --start`, the kept link, `pickup`'s
   second place, the status line, help text.
 - `tests/test-se-handoff.sh` — new: the cases for all of the above.
-- `tests/test-handoff-docs.sh` — new: what the skill, the README, the help text and the decision
-  entry must say.
+- `tests/test-handoff-skill.sh`, `tests/test-handoff-docs.sh` — new: what the skill, and what the
+  README, the help text and the decision entry, must say.
 - `tests/test-se.sh` — unchanged on purpose: its hand-off section is the guard for old behaviour.
 - `hooks/scripts/git-guard.sh` — changed: flags judged per command.
 - `tests/test-git-guard.sh` — changed: new cases added, none removed.
@@ -240,11 +242,11 @@ Wave 0: Try how the cloud command behaves
 - [x] 1. It is known how the cloud command behaves today → verify: the exact output of each way recorded in this file, and one way chosen from it. Done 2026-12-31: see "What the trial showed"; two cloud sessions created; the pseudo-terminal chosen.
 
 Wave 1 (parallel): A connection that survives, a fairer guard
-- [ ] 2. `se handoff`, `se pickup` and `se teardown` reach `origin` when SSH is refused, leave `origin/<branch>` and the upstream recorded, never retry a rejected push, never wait for a password → verify: new cases fail first, then pass; the old hand-off and teardown cases unchanged
-- [ ] 3. The guard judges a flag only by the command it belongs to → verify: `head -n 5 x; git commit -m y`, `rm -f x && git push` and a quoted commit message that mentions the flag are allowed; `git commit -n`, `-anm`, `--no-verify`, and the same inside `bash -c`, are refused; every existing case unchanged
+- [x] 2. `se handoff`, `se pickup` and `se teardown` reach `origin` when SSH is refused, leave `origin/<branch>` and the upstream recorded, never retry a rejected push, never wait for a password → verify: new cases fail first, then pass; the old hand-off and teardown cases unchanged Done: `origin_git`; 15 cases.
+- [x] 3. The guard judges a flag only by the command it belongs to → verify: `head -n 5 x; git commit -m y`, `rm -f x && git push` and a quoted commit message that mentions the flag are allowed; `git commit -n`, `-anm`, `--no-verify`, and the same inside `bash -c`, are refused; every existing case unchanged Done: 18 cases, three added after the first build showed commands the old check refused and the new one let through; the guard's test file went from 116 to 260 checks.
 
 Wave 2: Bring back work from the cloud's own branch
-- [ ] 4. `se pickup` finds work on a `claude/…` branch of the cloud's own, ignores one that does not hold this commit, and stops when there are two → verify: new cases fail first, then pass
+- [x] 4. `se pickup` finds work on a `claude/…` branch of the cloud's own, ignores one that does not hold this commit, and stops when there are two → verify: new cases fail first, then pass Done: 13 cases, two added to tighten which branch counts as ours.
 
 Wave 3: Start the cloud session on one command
 - [ ] 5. `se handoff --start` starts the session once, keeps its link with the branch, refuses a second start, and prints the command when it cannot start; the status line and `se pickup` show the link → verify: a stand-in for `claude`; each failure path has a case

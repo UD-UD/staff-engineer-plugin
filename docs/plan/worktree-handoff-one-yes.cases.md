@@ -37,8 +37,11 @@ Nothing is recorded in the knowledge base for these files (checked 2026-12-31).
 - C3.11 git commit -m "$(cat <<'EOF' … EOF)" with -n as a word inside the message body gets the whole-line check and is refused, also when it follows head -n 5 x;
 - C3.12 when the splitting helper exits non-zero or prints nothing, the whole-line check runs: git commit -n is never allowed on that path
 - C3.13 shell text handed on is judged at any depth: bash -lc 'git commit -n -m y', bash -c "sh -c 'git push -f'" and eval git commit -n -m y are refused
-- C3.14 a command with a backtick, an unbalanced quote or <( gets the whole-line check: echo `date` -n; git commit -m y is refused as today
+- C3.14 a command with a backtick, an unbalanced quote or <( gets the whole-line check: echo `date` -n ; git commit -m y is refused as today
 - C3.15 git worktree remove --force wt and git worktree remove -f wt are refused, and git push origin b; rm -rf --force y is allowed
+- C3.16 a git command with its flag inside one argument of another program is refused as before: ssh h 'git commit -n -m y', su -c 'git push -f', trap 'git commit -n -m y' EXIT and python3 -c "os.system('git commit -n')"; head -n 5 x; ssh h 'git commit -m y' is allowed
+- C3.17 where the flags cannot be read from the text, the whole-line check runs as well: echo -n | xargs git commit, and git commit -{n,m} y after head -n 5 x;, are refused
+- C3.18 git worktree remove --forc wt is refused
 
 ## Step 4
 - C4.1 a claude/… branch on origin that holds this commit, goes past it and carries a hand-back note in this branch's plan is fast-forwarded to, and the output names that branch
@@ -52,6 +55,8 @@ Nothing is recorded in the knowledge base for these files (checked 2026-12-31).
 - C4.9 the fetch of origin/<branch> works and the fetch of claude/* then fails: exit is non-zero with git's reason, never "nothing new"
 - C4.10 with no claude/… branch on origin at all, se pickup behaves as today
 - C4.11 after a fast-forward from claude/x the upstream is still origin/<branch>, no local branch named claude/… exists, and commits authored as noreply@anthropic.com get the authorship warning
+- C4.12 a claude/… branch left from an earlier round, whose plan copy ends in a hand-back note but which holds neither this commit nor origin/<branch>'s commit (its work came in squashed), does not stop se pickup: exit 0 and nothing new
+- C4.13 with no hand-off outstanding (this checkout's plan already ends in a hand-back note), a claude/… branch cut from this commit for other work is not taken: its plan copy has no hand-back note newer than this checkout's, so it is named and left alone
 
 ## Step 5
 - C5.1 se handoff --start runs the stand-in claude with a terminal on its input and output, exits 0, keeps the session id under branch.<branch>.secloudsession and prints the claude.ai/code address
