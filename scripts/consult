@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""consult: have an outside reviewer (Amp, or Codex by name) look at a throwaway copy."""
+"""consult: have an outside reviewer (Amp, or Codex by name) look at a copy."""
+import fcntl
+import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import stat
@@ -15,17 +18,25 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 NAMES = {"amp": "Amp", "codex": "Codex"}
 TITLES = {"review": "code review", "plan": "plan review", "diagnose": "diagnosis"}
 PLUGIN = "consult-read-only"
+PLUGIN_FILE = ".amp/plugins/%s.js" % PLUGIN
 INPUT = "CONSULT-INPUT.md"
+SHOWN = "shown"   # locked for as long as an Amp window stands in the folder
+REQUEST = ".amp/consult-request.md"  # where git status and a diff do not show it
 SCOPE = "git diff consult-base consult-change -- . ':(exclude)*.cases.md'"
 READ_ONLY = ("This copy is read-only: commands that write or run code are refused, "
              "so tests cannot be run.")
 DEFAULT_WAIT = 900
 HELPER_WAIT = 60  # for the ready check and the plugin list, which make no model calls
 GRACE = 3         # seconds between asking a process group to stop and forcing it
+LANDING = 30      # for a line typed into the window to show up in the thread
+POLL = 3          # the longest pause between two looks at the thread
+IDLE = 10         # Amp waiting for input this long after a request will not answer it
+LOOK = 20         # for one look at the thread
+KEPT_FOR = 7 * 24 * 3600
 
 USAGE = """usage: consult <kind> ...
   consult review   [--base <ref>] [--head <ref> | --uncommitted] [--asked "<one line>"]
-  consult plan     <snapshot file>
+  consult plan     <snapshot file> [--name <plan name>]
   consult diagnose <input file>
   common: [--with amp|codex] [--model <name>] [-o <answer file>]
 Exit 0: the answer's path is the last line. Exit 1: the consult failed. Exit 2: wrong usage."""
@@ -44,6 +55,10 @@ DROPPED = ("OLDPWD", "RIPGREP_CONFIG_PATH", "GREP_OPTIONS", "LESSOPEN", "BASH_EN
 
 class Stop(Exception):
     """The run failed: one line on stderr, exit 1."""
+
+
+class Blocked(Stop):
+    """This way of running failed, another may still work."""
 
 
 class Usage(Exception):
@@ -122,6 +137,7 @@ class Repo:
         if not found:
             raise Stop("not inside a git repository")
         self.root, common = found.split("\n")
+        self.common = os.path.realpath(common)
         self.paths = {self.root}
         if os.path.basename(common) == ".git":  # the main checkout of a linked worktree
             self.paths.add(os.path.dirname(common))
@@ -327,18 +343,49 @@ def commits(repo, args):
     return branch, [("consult-base", first), ("consult-change", second)]
 
 
+def gather(repo, args):
+    """What commits() gives, with the plan or the note to consult on added."""
+    branch, wanted = commits(repo, args)
+    if args.input is not None:
+        files = wanted[0][1]
+        for path in [p for p in files if p.lower().split("/")[0] == INPUT.lower()]:
+            del files[path]
+        files[INPUT] = ("100644", os.fsencode(unname(repo.paths, os.fsdecode(args.input))))
+    return branch, wanted
+
+
 # ---- the copy
 
 class Copy:
     def __init__(self, work):
         self.path = os.path.join(work, "copy")
         empty = os.path.join(work, "empty")
-        os.mkdir(empty)
-        os.mkdir(self.path)
+        os.makedirs(empty, exist_ok=True)
+        os.makedirs(self.path, exist_ok=True)
+        self.clear()
         # nothing of the owner's git settings, hooks, template or ignore list
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         self.env.update(QUIET_GIT, HOME=empty, XDG_CONFIG_HOME=empty)
         self.git("init", "-q", "--template=" + empty, self.path, bare=True)
+
+    def clear(self):
+        """Empty a kept copy. The folder and the plugin in it stay as they are: an Amp window
+        may be standing in the one and working under the other."""
+        stays = {".amp", ".amp/plugins", PLUGIN_FILE}
+
+        def empty(folder, above):
+            for name in os.listdir(folder):
+                full, known = os.path.join(folder, name), above + name in stays
+                if os.path.islink(full) or not os.path.isdir(full):
+                    if not known or os.path.islink(full):
+                        os.unlink(full)
+                elif known:
+                    empty(full, above + name + "/")
+                else:
+                    remove(full)
+                    if os.path.exists(full):
+                        raise Stop("the kept copy could not be emptied")
+        empty(self.path, "")
 
     def git(self, *args, data=None, bare=False):
         where = [] if bare else ["--git-dir", os.path.join(self.path, ".git"),
@@ -351,8 +398,18 @@ class Copy:
     def write(self, name, content):
         full = os.path.join(self.path, name)
         os.makedirs(os.path.dirname(full), exist_ok=True)
-        with open(full, "wb") as f:
-            f.write(content)
+        put(full, content)
+
+    def plug(self, content):
+        """Put the read-only plugin in place, untouched when it is there already: an Amp window
+        may be running under it."""
+        try:
+            with open(os.path.join(self.path, PLUGIN_FILE), "rb") as f:
+                if f.read() == content:
+                    return
+        except OSError:
+            pass
+        self.write(PLUGIN_FILE, content)
 
     def fill(self, branch, wanted):
         for key, value in (("core.autocrlf", "false"), ("core.hooksPath", os.devnull),
@@ -395,7 +452,7 @@ class Copy:
     def state(self):
         """What must be the same before and after the engine's run."""
         try:
-            with open(os.path.join(self.path, ".amp", "plugins", PLUGIN + ".js"), "rb") as f:
+            with open(os.path.join(self.path, PLUGIN_FILE), "rb") as f:
                 plugin = f.read()
         except OSError:
             plugin = None
@@ -405,37 +462,185 @@ class Copy:
                          "--", ".", ":(exclude).amp"))
 
 
+def put(path, content):
+    """Write a file in one go: whoever reads it sees the old one or the new one."""
+    with open(path + ".new", "wb") as f:
+        f.write(content)
+    os.replace(path + ".new", path)
+
+
+def unlock(folder):
+    """A read-only folder would keep its files from being deleted."""
+    if not os.path.islink(folder):
+        try:
+            os.chmod(folder, 0o700)
+        except OSError:
+            pass
+
+
 def remove(folder):
+    unlock(folder)
     for at, folders, _ in os.walk(folder):
-        for name in folders:  # a read-only folder would keep its files from being deleted
-            full = os.path.join(at, name)
-            if not os.path.islink(full):
-                try:
-                    os.chmod(full, 0o700)
-                except OSError:
-                    pass
+        for name in folders:
+            unlock(os.path.join(at, name))
     shutil.rmtree(folder, ignore_errors=True)
+
+
+# ---- where a consult works
+
+def digest(*parts):
+    return hashlib.sha256("\0".join(parts).encode("utf-8", "surrogateescape")).hexdigest()[:32]
+
+
+def same_work(args, repo, branch):
+    """One name for all consults of the same work in the same Claude session, or None when this
+    consult has no earlier or later one: a diagnosis, a plan without a name, no branch."""
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    work = {"review": branch if branch != "detached" else None, "plan": args.name}.get(args.kind)
+    return digest(session, repo.common, args.kind, work) if session and work else None
+
+
+class Place:
+    """The folder a consult works in. A kept one stays, with the copy and the name of the
+    thread: the same work goes on in it, and an Amp window can stand in it. Otherwise it is
+    temporary."""
+    def __init__(self, args, repo, branch):
+        self.path = self.window = self.work = self.temporary = None
+        self.roots = repo.paths
+        self.locks = []  # open files: the locks go when this process ends
+        if args.engine == "amp":
+            try:
+                self.keep(args, repo, branch)
+            except OSError:  # keeping is an extra, a consult goes without it
+                self.path = self.window = self.work = None
+        if not self.path:
+            if inside(os.path.realpath(tempfile.gettempdir()), repo.paths):
+                raise Stop("the temporary folder is inside the repository")
+            self.temporary = self.path = tempfile.mkdtemp(prefix="consult-")
+
+    def keep(self, args, repo, branch):
+        top = os.path.join(os.path.realpath(
+            os.environ.get("SE_HOME") or os.path.join(os.path.expanduser("~"), ".se")), "consult")
+        work, script = same_work(args, repo, branch), window_script()
+        # a thread keeps the model it began with, so a named model gets one of its own, unseen
+        if args.model or inside(top, repo.paths) or not (work or script):
+            return
+        os.makedirs(top, mode=0o700, exist_ok=True)
+        os.chmod(top, 0o700)
+        sweep(top)
+        if script:
+            session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+            if self.lock(os.path.join(top, "window-" + digest(session))):
+                self.window = Window(script)
+            else:
+                note("the Amp window is busy with another consult, going on without it")
+        if not (work or self.window):
+            return
+        path = os.path.join(top, work or secrets.token_hex(16))
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        if self.lock(os.path.join(path, "lock")):
+            self.path, self.work = path, work
+        else:
+            note("another consult of this work is running, so this one has its own thread")
+            self.window = None
+
+    def lock(self, path):
+        held = locked(path)
+        if held:
+            os.utime(path)  # a sweep goes by when it was last used
+            self.locks.append(held)
+        return held is not None
+
+    def thread(self):
+        """The thread that already knows this work, or None."""
+        try:
+            with open(os.path.join(self.path, "thread"), encoding="utf-8") as f:
+                return thread_in(f.read()) if self.work else None
+        except OSError:
+            return None
+
+    def remember(self, thread):
+        if self.work and thread:
+            put(os.path.join(self.path, "thread"), thread.encode())
+
+    def leave(self):
+        if self.temporary:
+            remove(self.temporary)
+
+
+def locked(path):
+    """The file at path, open and locked, or None when somebody else holds it."""
+    held = open(path, "a")
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.path.samestat(os.fstat(held.fileno()), os.stat(path)):
+            return held
+    except OSError:  # held, or deleted by a sweep in this very moment
+        pass
+    held.close()
+    return None
+
+
+def sweep(top):
+    """Delete the folders nobody will come back to, so that copies of code do not pile up: a
+    week after the last consult, or at once when there is no thread to go on with. One that a
+    consult works in or an Amp window stands in is left."""
+    for name in os.listdir(top):
+        path = os.path.join(top, name)
+        folder = os.path.isdir(path)
+        lock = os.path.join(path, "lock") if folder else path
+        try:
+            used = time.time() - os.stat(lock).st_mtime < KEPT_FOR
+        except OSError:  # another consult is making it, or has just removed it
+            continue
+        if used and (not folder or os.path.exists(os.path.join(path, "thread"))):
+            continue
+        held = [locked(lock)]
+        if folder and held[0]:
+            held.append(locked(os.path.join(path, SHOWN)))
+        if all(held):
+            remove(path) if folder else os.unlink(path)
+        for lock in filter(None, held):
+            lock.close()
+
+
+def note(text):
+    print("consult: " + text, flush=True)
 
 
 # ---- the engines
 
-def engine_env(repo, copy):
+def engine_env(roots, copy):
+    """The environment for the engine, in which nothing names the real repository (`roots`)."""
     env = {}
     for name, value in os.environ.items():
         if name.startswith(("GIT_", "CLAUDE_", "SE_")) or name in DROPPED:
             continue
-        if name not in ("PATH", "HOME") and any(p in value for p in repo.paths):
+        if name not in ("PATH", "HOME") and any(p in value for p in roots):
             continue
         env[name] = value
     # relative entries would now point into the copy, and run the project's own files
     env["PATH"] = os.pathsep.join(
         p for p in env.get("PATH", os.defpath).split(os.pathsep)
-        if os.path.isabs(p) and not inside(os.path.realpath(p), repo.paths))
+        if os.path.isabs(p) and not inside(os.path.realpath(p), roots))
     env.update(QUIET_GIT, PWD=copy)
     return env
 
 
-def prompt_for(args):
+AGAIN = {
+    "review": "You reviewed earlier states of this work in this thread. The copy was refreshed "
+              "since, and consult-base and consult-change are new commits: read them again and do "
+              "not go by what you saw before. Begin with one line for each finding you reported "
+              "before, saying whether it is fixed or still there. Then review the whole change "
+              "as it is now.",
+    "plan": "You judged an earlier version of this plan in this thread. CONSULT-INPUT.md now holds "
+            "the current one: read it again. Begin with one line for each point you made before, "
+            "saying whether it is settled or still stands.",
+}
+
+
+def prompt_for(args, again=False):
+    """`again`: the thread it goes to already holds an answer about the same work."""
     if args.kind == "review":
         with open(os.path.join(HERE, "..", "agents", "staff-reviewer.md"), encoding="utf-8") as f:
             body = re.sub(r"\A---\n.*?\n---\n", "", f.read(), flags=re.S).strip()
@@ -455,6 +660,8 @@ def prompt_for(args):
                               "give the evidence for it. Make no edits."}[args.kind], READ_ONLY]
         if args.engine == "amp":
             lines.append("Ask the oracle as well and use its answer.")
+    if again:
+        lines += ["", AGAIN[args.kind]]
     return "\n".join(lines) + "\n"
 
 
@@ -473,8 +680,14 @@ def exited(name, code):
                    (name, "exit code" if code > 0 else "signal", abs(code)))
 
 
+def thread_in(text):
+    found = re.search(r"\bT-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", text)
+    return found.group(0) if found else None
+
+
 def amp_answer(out):
-    """The text of the last result record. The stream names the model: none of it is repeated."""
+    """(text, thread) of the last result record. The stream names the model: none of it is
+    repeated."""
     result = None
     for line in out.split(b"\n"):
         if line.strip():
@@ -492,26 +705,228 @@ def amp_answer(out):
     text = result.get("result")
     if not isinstance(text, str) or not text.strip():
         raise Stop("Amp gave no final answer")
+    return text, thread_in(str(result.get("session_id")))
+
+
+AMP = ["--visibility", "private", "--no-ide", "--no-notifications"]
+
+
+def headless(args, place, copy, env, thread, again, until):
+    """(answer, thread) of a run nobody sees, in `thread` or in a new one."""
+    argv = ["amp"] + (["threads", "continue", thread] if thread else [])
+    argv += ["-x", "--stream-json"] + AMP + ["--no-color"]
+    if not thread:
+        argv += ["--title", TITLES[args.kind]] + (["--model", args.model] if args.model else [])
+        argv += ["--no-archive-after-execute"] if place.work else []
+    try:
+        code, out, _ = run(argv, cwd=copy.path, env=env, sweep=True,
+                           data=prompt_for(args, again).encode("utf-8", "surrogateescape"),
+                           limit=max(until - time.monotonic(), 0.1))
+    except OSError:
+        raise Stop("Amp could not be started")
+    exited("Amp", code)
+    return amp_answer(out)
+
+
+def ask_amp(args, place, copy, env, until):
+    """Amp's answer: in the owner's window when there is one, in the thread that knows this
+    work when there is one, and else in a new thread."""
+    thread = place.thread()
+    again = thread is not None
+    if place.window:
+        try:
+            thread = thread or new_thread(copy, env)
+            text = place.window.ask(args, place, copy, env, thread, again, until)
+            place.remember(thread)
+            return text
+        except Blocked as problem:
+            note("going on without the Amp window: %s" % problem)
+    if thread:
+        try:
+            text, _ = headless(args, place, copy, env, thread, again, until)
+            place.remember(thread)
+            return text
+        except Stop:
+            check_stopped()
+            note("the Amp thread could not be continued, starting a fresh one")
+    text, thread = headless(args, place, copy, env, None, False, until)
+    place.remember(thread)
     return text
 
 
-def consult(args, repo, work, wait):
+# ---- Amp's own window
+
+def window_script():
+    given = os.environ.get("SE_CONSULT_WINDOW", "")
+    path = os.path.expanduser(given)  # settings files do not do that
+    if os.path.isabs(path) and os.path.isfile(path) and os.access(path, os.X_OK):
+        return path
+    if given:
+        note("SE_CONSULT_WINDOW is not a program that can be run, going on without the window")
+    return None
+
+
+def new_thread(copy, env):
+    """A window can only be opened on a thread that is there already."""
+    try:
+        code, out, _ = run(["amp", "threads", "new", "--visibility", "private"], cwd=copy.path,
+                           env=env, limit=HELPER_WAIT, sweep=True)
+    except (TimeUp, OSError):
+        code, out = 1, b""
+    thread = thread_in(out.decode("utf-8", "replace"))
+    if code != 0 or not thread:
+        raise Blocked("Amp did not start a thread")
+    return thread
+
+
+def attach(work, thread):
+    """Become the Amp of the window: the window script runs this in its pane, where the
+    environment is the owner's own and has to be cleaned as for any other run."""
+    with open(os.path.join(work, "window.json"), encoding="utf-8") as f:
+        made = json.load(f)
+    copy = os.path.join(work, "copy")
+    os.chdir(copy)
+    env = engine_env(made["roots"], copy)
+    # the copy has no repository of its own while it is refreshed: do not find one above it
+    env["GIT_CEILING_DIRECTORIES"] = work
+    shown = os.open(os.path.join(work, SHOWN), os.O_WRONLY | os.O_CREAT, 0o600)
+    fcntl.flock(shown, fcntl.LOCK_SH)
+    os.set_inheritable(shown, True)  # Amp keeps it, and the lock, until it ends
+    os.execve(made["amp"], ["amp", "threads", "continue", thread] + AMP, env)
+
+
+def answer_to(messages, mark):
+    """(whether the request with `mark` is in the thread, the answer to it or None). The answer
+    ends the first turn after the request: what the owner types in the middle of a turn joins
+    it, and what they ask later gets a turn of its own."""
+    def texts(message):
+        return [str(b.get("text", "")) for b in message.get("content") or []
+                if isinstance(b, dict) and b.get("type") == "text"]
+    asked = [n for n, m in enumerate(messages)
+             if m.get("role") == "user" and any(mark in t for t in texts(m))]
+    if not asked:
+        return False, None
+    later = messages[asked[-1] + 1:]
+    for message in later:
+        state = message.get("state") or {}
+        if message.get("role") != "assistant":
+            continue
+        if state.get("type") == "cancelled":
+            raise Stop("the run was stopped in the Amp window")
+        if state.get("type") == "error":
+            raise Blocked("Amp reported an error")
+        if state.get("type") == "complete" and state.get("stopReason") != "tool_use":
+            text = "".join(texts(message))
+            if state.get("stopReason") != "end_turn" or not text.strip():
+                raise Blocked("Amp gave no final answer")
+            return True, text
+    # a turn stopped while a tool ran ends with that tool's result
+    if later and any(isinstance(b, dict) and (b.get("run") or {}).get("status") == "cancelled"
+                     for b in later[-1].get("content") or []):
+        raise Stop("the run was stopped in the Amp window")
+    return True, None
+
+
+class Window:
+    """Amp's own window beside the owner's work. The program that SE_CONSULT_WINDOW names shows
+    it and types into it, so that nothing here knows the terminal:
+      ask <thread> <folder> <line> <command...>   show the thread, by running the command in the
+                                                  folder unless it is shown already, and enter
+                                                  the line
+      look <thread>                               is it shown, and is Amp at work?
+      stop <thread>                               interrupt what Amp is doing in it
+    Exit 0 means done, and for look: shown and at work, or in doubt. Exit 3 from look: shown,
+    but Amp is waiting for input. Anything else: not done, not shown."""
+    def __init__(self, script):
+        self.script = script
+
+    def call(self, *words):
+        try:
+            return run([self.script] + list(words), limit=HELPER_WAIT)[0]
+        except (TimeUp, OSError):
+            return 1
+
+    def stop(self, thread):
+        try:  # not through run(), which does nothing more once a signal has come
+            subprocess.run([self.script, "stop", thread], timeout=GRACE * 2,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    def ask(self, args, place, copy, env, thread, again, until):
+        mark = "Request id: " + secrets.token_hex(4)
+        copy.write(REQUEST, prompt_for(args, again).encode("utf-8", "surrogateescape"))
+        put(os.path.join(place.path, "window.json"), json.dumps({
+            "amp": shutil.which("amp", path=env["PATH"]), "roots": sorted(place.roots)}).encode())
+        line = "%s: follow the instructions in %s. %s" % (TITLES[args.kind].capitalize(),
+                                                          REQUEST, mark)
+        try:
+            if self.call("ask", thread, copy.path, line, sys.executable,
+                         os.path.realpath(__file__), "attach", place.path, thread) != 0:
+                raise Blocked("it could not be opened or typed into")
+            return self.wait(copy, env, thread, mark, until)
+        except TimeUp:
+            self.stop(thread)
+            raise
+        except Stop as problem:
+            if STOPPED or isinstance(problem, Blocked):
+                self.stop(thread)
+            raise
+
+    def wait(self, copy, env, thread, mark, until):
+        typed = busy = time.monotonic()
+        pause, unread = 0.5, 0
+        while True:
+            # before the thread is read: a window closed right after the answer still counts
+            shown = self.call("look", thread)
+            messages = self.read(copy, env, thread, until)
+            unread = unread + 1 if messages is None else 0
+            landed, text = answer_to(messages or [], mark)
+            if text is not None:
+                return text
+            now = time.monotonic()
+            busy = now if shown != 3 else busy
+            if shown not in (0, 3):
+                raise Blocked("it was closed")
+            if unread > 4:
+                raise Blocked("its thread could not be read")
+            if messages is not None and not landed and now - typed > LANDING:
+                raise Blocked("the request did not arrive in it")
+            if landed and now - busy > IDLE:
+                # the owner stopped it before it wrote a word, which leaves no mark in the
+                # thread, or Amp gave up and says why in its window: not to be run again unseen
+                raise Stop("Amp stopped in its window without an answer")
+            if now >= until:
+                raise TimeUp()
+            time.sleep(pause)
+            check_stopped()
+            pause = min(pause * 1.5, POLL)
+
+    def read(self, copy, env, thread, until):
+        """The thread's messages, or None when Amp did not give them this time."""
+        try:
+            code, out, _ = run(["amp", "threads", "export", thread], cwd=copy.path, env=env,
+                               limit=max(min(LOOK, until - time.monotonic()), 1))
+            messages = json.loads(out.decode("utf-8", "replace"))["messages"]
+            if code == 0 and all(isinstance(m, dict) for m in messages):
+                return messages
+        except (TimeUp, OSError, ValueError, KeyError, TypeError):
+            pass
+        return None
+
+
+# ---- one consult
+
+def consult(args, repo, place, branch, wanted, wait):
     """The answer, with the copy's own path taken out."""
-    copy = Copy(work)
-    branch, wanted = commits(repo, args)
-    if args.input is not None:
-        files = wanted[0][1]
-        for path in [p for p in files if p.lower().split("/")[0] == INPUT.lower()]:
-            del files[path]
-        files[INPUT] = ("100644", os.fsencode(
-            unname(repo.paths, os.fsdecode(args.input))))
+    copy = Copy(place.path)
     copy.fill(branch, wanted)
-    name, env = NAMES[args.engine], engine_env(repo, copy.path)
-    model = [] if args.model is None else [args.model]
+    name, env = NAMES[args.engine], engine_env(repo.paths, copy.path)
 
     if args.engine == "amp":
         with open(os.path.join(HERE, PLUGIN + ".js"), "rb") as f:
-            copy.write(".amp/plugins/%s.js" % PLUGIN, f.read())
+            copy.plug(f.read())
         try:
             code, out, _ = run(["amp", "plugins", "list"], cwd=copy.path, env=env,
                                limit=HELPER_WAIT, sweep=True)
@@ -521,13 +936,9 @@ def consult(args, repo, work, wait):
         if code != 0 or not any(PLUGIN in line and re.search(r"(?<!not )\bactive\b", line)
                                 for line in listed):
             raise Stop("the read-only plugin is not active")
-        argv = ["amp", "-x", "--stream-json", "--visibility", "private", "--no-ide",
-                "--no-notifications", "--no-color", "--title", TITLES[args.kind]]
-        argv += ["--model"] + model if model else []
-        data = prompt_for(args).encode("utf-8", "surrogateescape")
     else:
-        answer = os.path.join(work, "answer")
-        model = ["-m"] + model if model else []
+        answer = os.path.join(place.path, "answer")
+        model = ["-m", args.model] if args.model else []
         if args.kind == "review":  # codex takes no prompt of ours together with --base
             argv = ["codex", "exec", "review", "-c", 'sandbox_mode="read-only"', "--base",
                     "consult-base"] + model + ["-o", answer]
@@ -537,11 +948,14 @@ def consult(args, repo, work, wait):
             data = prompt_for(args).encode("utf-8", "surrogateescape")
 
     before = copy.state()
-    code, out, _ = start(name, argv, wait, cwd=copy.path, env=env, data=data)
-    exited(name, code)
     if args.engine == "amp":
-        text = amp_answer(out)
+        try:
+            text = ask_amp(args, place, copy, env, time.monotonic() + wait)
+        except TimeUp:
+            raise Stop("Amp did not finish within %d seconds" % wait)
     else:
+        code, _, _ = start(name, argv, wait, cwd=copy.path, env=env, data=data)
+        exited(name, code)
         try:
             with open(answer, "rb") as f:
                 text = f.read().decode("utf-8", "replace")
@@ -556,8 +970,12 @@ def consult(args, repo, work, wait):
         after = None
     if after != before:
         raise Stop("%s changed the copy it was reviewing" % name)
+    spellings = {copy.path, os.path.realpath(copy.path)}
+    home = os.path.expanduser("~")
+    spellings |= {"~" + p[len(home):] for p in spellings if inside(p, [home])}
+    spellings |= {"file://" + p for p in spellings}
     # longest first: /private/var/... holds /var/...
-    for spelling in sorted({copy.path, os.path.realpath(copy.path)}, key=len, reverse=True):
+    for spelling in sorted(spellings, key=len, reverse=True):
         text = text.replace(spelling + "/", "")
     return text
 
@@ -565,7 +983,7 @@ def consult(args, repo, work, wait):
 # ---- the command line
 
 class Args:
-    kind = base = head = asked = model = output = input = None
+    kind = base = head = asked = name = model = output = input = None
     engine = "amp"
     uncommitted = False
 
@@ -578,6 +996,8 @@ def parse(argv):
     flags = {"--with": "engine", "--model": "model", "-o": "output"}
     if args.kind == "review":
         flags.update({"--base": "base", "--head": "head", "--asked": "asked"})
+    if args.kind == "plan":
+        flags["--name"] = "name"
     while rest:
         word = rest.pop(0)
         if word in flags:
@@ -648,8 +1068,10 @@ def main(argv):
     if argv in (["-h"], ["--help"]):
         print(USAGE)
         return 0
-    work = None
+    place = None
     try:
+        if argv[:1] == ["attach"] and len(argv) == 3:  # only for the window script
+            attach(*argv[1:])
         args = parse(argv)
         if args.output and os.path.lexists(args.output):
             os.unlink(args.output)
@@ -668,10 +1090,9 @@ def main(argv):
             wait = min(int(asked), 10 ** 9)
         if args.asked:
             args.asked = unname(repo.paths, args.asked)
-        work = tempfile.mkdtemp(prefix="consult-")
-        if inside(os.path.realpath(work), repo.paths):
-            raise Stop("the temporary folder is inside the repository")
-        text = consult(args, repo, work, wait)
+        branch, wanted = gather(repo, args)
+        place = Place(args, repo, branch)
+        text = consult(args, repo, place, branch, wanted, wait)
         check_stopped()
         print(save(args, repo.root, text))
         return 0
@@ -684,8 +1105,8 @@ def main(argv):
         print("consult: failed: %s" % problem, file=sys.stderr)
         return 1
     finally:
-        if work:
-            remove(work)
+        if place:
+            place.leave()
 
 
 if __name__ == "__main__":
