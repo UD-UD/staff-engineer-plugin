@@ -357,6 +357,18 @@ r_sweep() {
   w sweep 1 $ONE review --head other
   kill "$(cat "$S/sweep/pids")"
 }
+r_gate() { # another consult is cleaning up just now
+  stub gate
+  local c="$S/gate/se/consult"; mkdir -p "$c"
+  python3 -c 'import fcntl, os, sys, time
+fcntl.flock(os.open(sys.argv[1], os.O_RDONLY), fcntl.LOCK_EX)
+open(sys.argv[2] + "/held", "w")
+time.sleep(2)
+open(sys.argv[2] + "/made", "w").write(" ".join(os.listdir(sys.argv[1])) or "nothing")' "$c" "$S/gate" &
+  waiting "$S/gate/held"
+  w gate 1 $ONE review
+  wait
+}
 r_unkept() { # consults that keep nothing clean up too
   local n
   for n in codex model alone; do
@@ -523,7 +535,7 @@ r_paths() {
 }
 
 batch() { local r; for r in "$@"; do $r & done; wait; }
-batch r_keep r_twice r_sweep r_unkept r_plain r_apart r_same r_plans
+batch r_keep r_twice r_sweep r_gate r_unkept r_plain r_apart r_same r_plans
 batch r_lost r_notes r_model r_limit r_hang r_win r_oneoff "r_mode owner" "r_mode cancelled"
 batch "r_mode cancelledtool" "r_mode error" "r_mode empty" "r_mode length" "r_mode idle" \
   "r_mode deaf" "r_mode late" "r_mode closed" "r_mode edit" r_nonew
@@ -556,6 +568,8 @@ eq "C1.7 C1.8 swept: unused for a week, or without a thread. Left: used since, l
   "bare-shown new old-shown old-used" \
   "$(cd "$S/sweep/se/consult" && ls -d new old* bare* 2>/dev/null | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 
+eq "C1.7 a folder is not made while another consult cleans up, which could take it away" "nothing|0 UNSEEN 1" \
+  "$(at gate made)|$(did gate 1)"
 eq "C1.7 a consult with codex, with a named model or of a diagnosis sweeps as well" "0 0 0|" \
   "$(code sweepcodex 1) $(code sweepmodel 1) $(code sweepalone 1)|$(cat "$S"/sweep{codex,model,alone}/se/consult/old/thread 2>/dev/null)"
 

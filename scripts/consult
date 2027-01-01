@@ -525,23 +525,30 @@ class Place:
             os.environ.get("SE_HOME") or os.path.join(os.path.expanduser("~"), ".se")), "consult")
         if inside(top, repo.paths):
             return
-        if os.path.isdir(top):
-            sweep(top)
+        work = script = None
         # a thread keeps the model it began with, so a named model gets one of its own, unseen
-        if args.engine != "amp" or args.model:
+        if args.engine == "amp" and not args.model:
+            work, script = same_work(args, repo, branch), window_script()
+        if work or script:
+            os.makedirs(top, mode=0o700, exist_ok=True)
+            os.chmod(top, 0o700)
+        elif not os.path.isdir(top):
             return
-        work, script = same_work(args, repo, branch), window_script()
-        if not (work or script):
-            return
-        os.makedirs(top, mode=0o700, exist_ok=True)
-        os.chmod(top, 0o700)
-        path = os.path.join(top, work or secrets.token_hex(16))
-        os.makedirs(path, mode=0o700, exist_ok=True)
-        if self.lock(os.path.join(path, "lock")):
-            self.path, self.work = path, work
-            self.window = Window(script) if script else None
-        else:
-            note("another consult of this work is running, so this one has its own thread")
+        turn = os.open(top, os.O_RDONLY)
+        try:  # one at a time: a sweep could take a folder that is made but not locked yet
+            fcntl.flock(turn, fcntl.LOCK_EX)
+            sweep(top)
+            if not (work or script):
+                return
+            path = os.path.join(top, work or secrets.token_hex(16))
+            os.makedirs(path, mode=0o700, exist_ok=True)
+            if self.lock(os.path.join(path, "lock")):
+                self.path, self.work = path, work
+                self.window = Window(script) if script else None
+            else:
+                note("another consult of this work is running, so this one has its own thread")
+        finally:
+            os.close(turn)
 
     def lock(self, path):
         held = locked(path)
@@ -715,6 +722,7 @@ def headless(args, place, copy, env, thread, again, until):
     argv += ["-x", "--stream-json"] + AMP + ["--no-color"]
     if not thread:
         argv += ["--title", TITLES[args.kind]] + (["--model", args.model] if args.model else [])
+        # a run archives only a thread it began, so going on in one needs no such flag
         argv += ["--no-archive-after-execute"] if place.work else []
     try:
         code, out, _ = run(argv, cwd=copy.path, env=env, sweep=True,
