@@ -12,8 +12,9 @@ release first.
 
 - Amp can work in its own window beside Claude Code: set `SE_CONSULT_WINDOW` to
   a script that shows it. You watch the review live, can type into it, and Amp
-  can read the code there afterwards. Without the setting, or when the window
-  cannot be used, Amp runs out of sight as before.
+  can read the code there afterwards. Two consults at once each get a window.
+  Without the setting, or when the window cannot be used, Amp runs out of sight
+  as before.
 - `consult plan --name <plan name>` says which plan is being judged.
 
 ### Changed
@@ -25,6 +26,8 @@ release first.
 - For that the copy Amp works in is kept in `~/.se/consult`, until a week after
   its last use. It was thrown away after each run before, and still is when
   there is no session to go on in.
+- When you stop Amp in its window, `/se:review` asks before the Claude reviewer
+  takes over.
 
 ## [0.8.0] - 2026-12-31
 
