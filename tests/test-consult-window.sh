@@ -50,8 +50,8 @@ BASEPATH="$PATH"
 # ---- the plugin folder: the real runner, with two of its waits made short
 P="$T/plugin"
 mkdir -p "$P/scripts" "$P/agents"
-sed -e 's/^LANDING = 30 /LANDING = 1 /' -e 's/^IDLE = 10 /IDLE = 1 /' "$root/scripts/consult" >"$P/scripts/consult"
-eq "the two waits this file shortens are there" 2 "$(grep -cE '^(LANDING|IDLE) = 1 ' "$P/scripts/consult")"
+sed -e 's/^LANDING = 30 /LANDING = 3 /' -e 's/^IDLE = 10 /IDLE = 1 /' "$root/scripts/consult" >"$P/scripts/consult"
+eq "the two waits this file shortens are there" 2 "$(grep -cE '^(LANDING = 3|IDLE = 1) ' "$P/scripts/consult")"
 cp "$root/agents/staff-reviewer.md" "$P/agents/"
 printf 'export default function standInPlugin() {}\n' >"$P/scripts/consult-read-only.js"
 printf '#!/bin/bash\necho "${2:-amp}: ready (1.0)"\n' >"$P/scripts/se"
@@ -184,6 +184,16 @@ elif verb == "look":
     if mode == "hold" and there("go") and not there("went"):
         write("went", "")
         add(thread, said("HELD"))
+    if mode == "late":
+        if not there("first"):
+            write("first", str(time.time()))
+        if there("landed"):
+            add(thread, said("LATE"))
+            sys.exit(0)
+        if time.time() - float(read("first")) > 1.2:  # longer than IDLE, shorter than LANDING
+            write("landed", "")
+            add(thread, user(read("line.1")))
+        sys.exit(3)
     if mode == "edit" and not there("went"):
         write("went", "")
         open(os.path.join(read("folder"), "src/a.py"), "a").write("changed\n")
@@ -211,7 +221,7 @@ elif verb == "ask":
                          env=dict(os.environ, GIT_EDITOR="x", CLAUDE_X="1", SE_X="1"))
         while not there("window-up"):
             time.sleep(0.02)
-    if mode == "deaf":
+    if mode in ("deaf", "late"):
         sys.exit(0)
     if mode == "owner":
         add(thread, user("what is this?"), said("EARLIER TURN"))
@@ -348,6 +358,17 @@ r_sweep() {
   w sweep 1 $ONE review --head other
   kill "$(cat "$S/sweep/pids")"
 }
+r_unkept() { # consults that keep nothing clean up too
+  local n
+  for n in codex model alone; do
+    stub "sweep$n"
+    mkdir -p "$S/sweep$n/se/consult/old/copy"; echo T-x >"$S/sweep$n/se/consult/old/thread"
+    touch -t 202001010000 "$S/sweep$n/se/consult/old/lock"
+  done
+  w sweepcodex 1 $ONE review --with codex
+  w sweepmodel 1 $ONE review --model m-1
+  w sweepalone 1 $ONE diagnose "$T/plan.md"
+}
 r_plain() { # nothing is kept
   w plain 1 review
   w plain 2 $ONE review --model m-1
@@ -443,8 +464,10 @@ r_mode() { # case: one review in a window that behaves so
 }
 r_refused() { # the thread is known, the window is not to be had
   w "$1" 1 $ONE review
+  cp "$(folder "$1")/thread" "$S/$1/thread1"
   echo "$2" >"$S/$1/wmode"
   w "$1" 2 $ONE "$(win "$1")" review
+  cp "$(folder "$1")/thread" "$S/$1/thread2"
 }
 r_nonew() { stub nonew nonew; w nonew 1 $ONE "$(win nonew)" review; }
 r_silent() { stub silent "" silent; w silent 1 $ONE "$(win silent)" SE_CONSULT_WAIT=2 review; }
@@ -500,11 +523,11 @@ r_paths() {
 }
 
 batch() { local r; for r in "$@"; do $r & done; wait; }
-batch r_keep r_twice r_sweep r_plain r_apart r_same r_plans
+batch r_keep r_twice r_sweep r_unkept r_plain r_apart r_same r_plans
 batch r_lost r_notes r_model r_limit r_hang r_win r_oneoff "r_mode owner" "r_mode cancelled"
 batch "r_mode cancelledtool" "r_mode error" "r_mode empty" "r_mode length" "r_mode idle" \
-  "r_mode deaf" "r_mode closed" "r_mode edit" r_nonew
-batch "r_refused refused refuse" "r_refused stuck stuckopen" r_silent r_signal r_looks r_looks5 \
+  "r_mode deaf" "r_mode late" "r_mode closed" "r_mode edit" r_nonew
+batch "r_refused refused refuse" "r_refused stuck stuckopen" "r_refused unheard deaf" "r_refused broken error" r_silent r_signal r_looks r_looks5 \
   r_script r_busy r_run r_paths
 
 # ======== 1. the kept copy ===================================================
@@ -533,6 +556,9 @@ eq "C1.7 C1.8 swept: unused for a week, or without a thread. Left: used since, l
   "bare-shown new old-shown old-used" \
   "$(cd "$S/sweep/se/consult" && ls -d new old* bare* 2>/dev/null | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 no_ "C1.7 an old window lock goes too" test -e "$S/sweep/se/consult/window-old"
+
+eq "C1.7 a consult with codex, with a named model or of a diagnosis sweeps as well" "0 0 0|" \
+  "$(code sweepcodex 1) $(code sweepmodel 1) $(code sweepalone 1)|$(cat "$S"/sweep{codex,model,alone}/se/consult/old/thread 2>/dev/null)"
 
 eq "C1.9 no session, a named model and codex all answer" "0 UNSEEN 1|0 UNSEEN 2|0 CODEX" \
   "$(did plain 1)|$(did plain 2)|$(did plain 3)"
@@ -595,10 +621,10 @@ eq "C3.24 amp is not run out of sight, and one thread serves both" "0 0 1" \
   "$(began win) $(went_on win) $(grep -c '^threads new --visibility private' "$S/win/calls")"
 thread="$(ls "$S/win/threads")"
 eq "C3.24 the script gets the thread, the copy and the command" \
-  "$thread|$(folder win)/copy|$P/scripts/consult attach $(folder win) $thread" \
+  "$thread|$(folder win)/copy|$P/scripts/consult attach $(folder win) $thread $S/win/amp" \
   "$(python3 -c 'import json, sys
 a = json.load(open(sys.argv[1]))
-print("%s|%s|%s" % (a["thread"], a["folder"], " ".join(a["command"][1:])))' "$S/win/asked.1")"
+print("%s|%s|%s" % (a["thread"], a["folder"], " ".join(a["command"][1:6])))' "$S/win/asked.1")"
 yes_ "C3.24 the line is short and ends with the request's id" \
   sh -c 'grep -Eq "^Code review: follow the instructions in \.amp/consult-request\.md\. Request id: [0-9a-f]{8}$" "$1"' x "$S/win/line.1"
 no_ "C3.24 each request has its own id" cmp -s "$S/win/line.1" "$S/win/line.2"
@@ -626,6 +652,12 @@ eq "C3.27 one closed half way: the same thread without it" "0 UNSEEN 1|$without 
 eq "C3.27 a line that never arrives" "0 UNSEEN 2|$without the request did not arrive in it" \
   "$(did deaf 1)|$(out deaf 1 | grep 'window')"
 eq "C3.27 amp in the window is stopped first" "1" "$(at deaf stopped | grep -c '^T-')"
+for n in stuck unheard; do
+  yes_ "C3.27 $n: the window still has the thread open, so the next review goes on in it" \
+    cmp "$S/$n/thread1" "$S/$n/thread2"
+done
+no_ "C3.27 a thread that gave an error is not gone on with" cmp -s "$S/broken/thread1" "$S/broken/thread2"
+eq "C3.27 each of them has an answer" "0 UNSEEN 3|0 UNSEEN 3" "$(did unheard 2)|$(did broken 2)"
 eq "C3.27 no thread to be had for a window" "0 UNSEEN 1|$without Amp did not start a thread" \
   "$(did nonew 1)|$(out nonew 1 | grep window)"
 
@@ -647,6 +679,8 @@ done
 eq "C3.28 C3.30 amp waiting for input without an answer: perhaps stopped by the owner, so nothing else is started" \
   "1 |consult: failed: Amp stopped in its window without an answer|0 0" \
   "$(did idle 1)|$(err idle 1)|$(began idle) $(went_on idle)"
+eq "C3.30 a request that lands late is waited for, whatever the window says meanwhile" "0 LATE|$S/late/1.md" \
+  "$(did late 1)|$(out late 1)"
 eq "C3.30 no line or answer repeats the model's name" "" \
   "$(cat "$S"/*/*.out "$S"/*/*.err "$S"/*/*.md 2>/dev/null | grep zorblax)"
 eq "C3.31 three bad looks do not end the run" "0 WINDOW 1|$S/looks1/1.md" "$(did looks1 1)|$(out looks1 1)"
@@ -667,6 +701,8 @@ eq "C3.34 the command starts amp on the thread" \
   "$(did run 1)|$(at run window-args)"
 eq "C3.34 in the copy" "$(folder run)/copy" "$(at run window-cwd)"
 lacks "C3.34 its environment does not name the repository" "$(at run window-env)" "$REPO"
+eq "C3.34 nor does a file beside the copy" "" "$(grep -rl "$REPO" "$(folder run)" 2>/dev/null)"
+yes_ "C3.34 where there are files to look at" test -s "$(folder run)/thread"
 eq "C3.34 nor hold anything of Claude Code's, se's or the caller's git" "" \
   "$(grep -E '^(CLAUDE_|SE_|GIT_EDITOR=)' "$S/run/window-env")"
 has "C3.34 git's settings are the runner's" "$(at run window-env)" "GIT_CONFIG_GLOBAL=/dev/null"

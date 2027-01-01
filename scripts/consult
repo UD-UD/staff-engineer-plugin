@@ -61,6 +61,10 @@ class Blocked(Stop):
     """This way of running failed, another may still work."""
 
 
+class Broken(Blocked):
+    """The thread itself gave no answer, so it is not one to go on in."""
+
+
 class Usage(Exception):
     pass
 
@@ -508,11 +512,10 @@ class Place:
         self.path = self.window = self.work = self.temporary = None
         self.roots = repo.paths
         self.locks = []  # open files: the locks go when this process ends
-        if args.engine == "amp":
-            try:
-                self.keep(args, repo, branch)
-            except OSError:  # keeping is an extra, a consult goes without it
-                self.path = self.window = self.work = None
+        try:
+            self.keep(args, repo, branch)
+        except OSError:  # keeping is an extra, a consult goes without it
+            self.path = self.window = self.work = None
         if not self.path:
             if inside(os.path.realpath(tempfile.gettempdir()), repo.paths):
                 raise Stop("the temporary folder is inside the repository")
@@ -521,13 +524,18 @@ class Place:
     def keep(self, args, repo, branch):
         top = os.path.join(os.path.realpath(
             os.environ.get("SE_HOME") or os.path.join(os.path.expanduser("~"), ".se")), "consult")
-        work, script = same_work(args, repo, branch), window_script()
+        if inside(top, repo.paths):
+            return
+        if os.path.isdir(top):
+            sweep(top)
         # a thread keeps the model it began with, so a named model gets one of its own, unseen
-        if args.model or inside(top, repo.paths) or not (work or script):
+        if args.engine != "amp" or args.model:
+            return
+        work, script = same_work(args, repo, branch), window_script()
+        if not (work or script):
             return
         os.makedirs(top, mode=0o700, exist_ok=True)
         os.chmod(top, 0o700)
-        sweep(top)
         if script:
             session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
             if self.lock(os.path.join(top, "window-" + digest(session))):
@@ -732,7 +740,7 @@ def ask_amp(args, place, copy, env, until):
     """Amp's answer: in the owner's window when there is one, in the thread that knows this
     work when there is one, and else in a new thread."""
     thread = place.thread()
-    again = thread is not None
+    again, whole = thread is not None, False
     if place.window:
         try:
             thread = thread or new_thread(copy, env)
@@ -741,6 +749,7 @@ def ask_amp(args, place, copy, env, until):
             return text
         except Blocked as problem:
             note("going on without the Amp window: %s" % problem)
+            whole = again and not isinstance(problem, Broken)
     if thread:
         try:
             text, _ = headless(args, place, copy, env, thread, again, until)
@@ -749,8 +758,12 @@ def ask_amp(args, place, copy, env, until):
         except Stop:
             check_stopped()
             note("the Amp thread could not be continued, starting a fresh one")
-    text, thread = headless(args, place, copy, env, None, False, until)
-    place.remember(thread)
+            # the window may have it open still, which keeps others out: that one knows more
+            # than the fresh one, and the next consult goes on in it
+            whole = whole and place.window.call("look", thread) in (0, 3)
+    text, fresh = headless(args, place, copy, env, None, False, until)
+    if not whole:
+        place.remember(fresh)
     return text
 
 
@@ -779,20 +792,19 @@ def new_thread(copy, env):
     return thread
 
 
-def attach(work, thread):
+def attach(work, thread, amp, *roots):
     """Become the Amp of the window: the window script runs this in its pane, where the
-    environment is the owner's own and has to be cleaned as for any other run."""
-    with open(os.path.join(work, "window.json"), encoding="utf-8") as f:
-        made = json.load(f)
+    environment is the owner's own and has to be cleaned as for any other run. The paths to
+    clean it of come as arguments, which are gone when Amp runs; a file would stay."""
     copy = os.path.join(work, "copy")
     os.chdir(copy)
-    env = engine_env(made["roots"], copy)
+    env = engine_env(roots, copy)
     # the copy has no repository of its own while it is refreshed: do not find one above it
     env["GIT_CEILING_DIRECTORIES"] = work
     shown = os.open(os.path.join(work, SHOWN), os.O_WRONLY | os.O_CREAT, 0o600)
     fcntl.flock(shown, fcntl.LOCK_SH)
     os.set_inheritable(shown, True)  # Amp keeps it, and the lock, until it ends
-    os.execve(made["amp"], ["amp", "threads", "continue", thread] + AMP, env)
+    os.execve(amp, ["amp", "threads", "continue", thread] + AMP, env)
 
 
 def answer_to(messages, mark):
@@ -814,11 +826,11 @@ def answer_to(messages, mark):
         if state.get("type") == "cancelled":
             raise Stop("the run was stopped in the Amp window")
         if state.get("type") == "error":
-            raise Blocked("Amp reported an error")
+            raise Broken("Amp reported an error")
         if state.get("type") == "complete" and state.get("stopReason") != "tool_use":
             text = "".join(texts(message))
             if state.get("stopReason") != "end_turn" or not text.strip():
-                raise Blocked("Amp gave no final answer")
+                raise Broken("Amp gave no final answer")
             return True, text
     # a turn stopped while a tool ran ends with that tool's result
     if later and any(isinstance(b, dict) and (b.get("run") or {}).get("status") == "cancelled"
@@ -857,13 +869,13 @@ class Window:
     def ask(self, args, place, copy, env, thread, again, until):
         mark = "Request id: " + secrets.token_hex(4)
         copy.write(REQUEST, prompt_for(args, again).encode("utf-8", "surrogateescape"))
-        put(os.path.join(place.path, "window.json"), json.dumps({
-            "amp": shutil.which("amp", path=env["PATH"]), "roots": sorted(place.roots)}).encode())
+        amp = shutil.which("amp", path=env["PATH"])
         line = "%s: follow the instructions in %s. %s" % (TITLES[args.kind].capitalize(),
                                                           REQUEST, mark)
         try:
             if self.call("ask", thread, copy.path, line, sys.executable,
-                         os.path.realpath(__file__), "attach", place.path, thread) != 0:
+                         os.path.realpath(__file__), "attach", place.path, thread, amp,
+                         *sorted(place.roots)) != 0:
                 raise Blocked("it could not be opened or typed into")
             return self.wait(copy, env, thread, mark, until)
         except TimeUp:
@@ -875,8 +887,8 @@ class Window:
             raise
 
     def wait(self, copy, env, thread, mark, until):
-        typed = busy = time.monotonic()
-        pause, unread = 0.5, 0
+        typed = time.monotonic()
+        busy, pause, unread = None, 0.5, 0  # busy: when Amp was last seen at the request
         while True:
             # before the thread is read: a window closed right after the answer still counts
             shown = self.call("look", thread)
@@ -886,7 +898,8 @@ class Window:
             if text is not None:
                 return text
             now = time.monotonic()
-            busy = now if shown != 3 else busy
+            if landed and (busy is None or shown != 3):
+                busy = now
             if shown not in (0, 3):
                 raise Blocked("it was closed")
             if unread > 4:
@@ -1070,7 +1083,7 @@ def main(argv):
         return 0
     place = None
     try:
-        if argv[:1] == ["attach"] and len(argv) == 3:  # only for the window script
+        if argv[:1] == ["attach"] and len(argv) > 3:  # only for the window script
             attach(*argv[1:])
         args = parse(argv)
         if args.output and os.path.lexists(args.output):
