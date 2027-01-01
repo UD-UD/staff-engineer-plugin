@@ -137,5 +137,12 @@ has "C6.7 the inquisitor still gets only mode, plan and repo" "$cases" \
   "only: the mode (\`cases\`), the plan text or path, and the repo path."
 has "C6.7 no outside opinion in cases mode" "$cases" "No outside opinion of any kind joins in cases mode."
 
+# --- C5.12, C5.17: threads that go on, and ones that do not ------------------
+
+has "C5.12 the plan skill passes the plan's name, also before its file exists" "$p" \
+  'Add `--name <name>`, the `<name>` the plan'"'"'s file has or will have (`plan-draft-<name>.md`), the same one each time'
+lacks "C5.17 the debug skill does not promise that the copy is thrown away" "$d" "throwaway"
+lacks "C5.17 nor does it pass a name, a diagnosis stands alone" "$d" "--name"
+
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

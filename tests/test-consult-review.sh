@@ -153,5 +153,24 @@ for f in se consult; do
   fi
 done
 
+# --- C5.10, C5.11, C5.13: re-reviews and Amp's window ------------------------
+
+has "C5.10 a re-review of the same branch in the same session goes on by itself" "$eyes" \
+  "for the same branch in the same session the runner continues the thread of the earlier review"
+has "C5.10 nothing more is passed for it" "$eyes" "Pass nothing more for it; the rule above still holds."
+has "C5.10 what is fixed is reported" "$eyes" \
+  "In a re-review the answer first says which earlier findings are fixed: report that too."
+has "C5.11 the user is told that they can watch and type" "$eyes" \
+  "Add to the notice line that the user can watch it there and type their own thoughts into it."
+has "C5.11 only when there is a window" "$eyes" 'When `SE_CONSULT_WINDOW` is set, Amp works in a window of its own'
+has "C5.11 a stop in the window is asked about, not followed by another reviewer" "$eyes" \
+  "the user may have stopped it. Say so, and ask whether the **staff-reviewer** agent should review instead."
+# the two reasons the exception is about, as the runner words them
+for reason in "the run was stopped in the Amp window" "Amp stopped in its window without an answer"; do
+  has "C5.11 the runner says: $reason" "$(cat "$root/scripts/consult")" "\"$reason\""
+done
+has "C5.13 the last line is the path and the lines before it are passed on" "$eyes" \
+  'the last line printed is the answer file; pass on any line before it that starts with `consult:`'
+
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
