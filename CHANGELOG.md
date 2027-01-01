@@ -6,6 +6,8 @@ release first.
 
 ## [Unreleased]
 
+## [0.9.0] - 2027-01-01
+
 ### Added
 
 - Amp can work in its own window beside Claude Code: set `SE_CONSULT_WINDOW` to
