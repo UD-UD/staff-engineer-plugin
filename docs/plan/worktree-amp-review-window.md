@@ -53,15 +53,24 @@ lives in the owner's dotfiles, so the plugin knows no terminal.
 - **A kept folder per piece of work**, `~/.se/consult/<key>/`, holds the copy,
   the thread's name and a lock. The key is made from the session, the
   repository, the kind and the branch or plan name. The copy is refreshed in
-  place, because a window is standing in it. Folders unused for a week go.
+  place, because a window is standing in it. Folders unused for a week go, and
+  those without a thread (a diagnosis in a window) at once, but never one that a
+  consult or an open Amp window holds a lock on.
 - **The window script** has three verbs: `ask` shows a thread and types one
-  line into it, `alive` says whether it is still shown, `stop` interrupts it.
+  line into it, `look` says whether it is still shown and whether Amp is at
+  work, `stop` interrupts it.
   The line points at a request file in the copy and carries an id.
 - **The answer** is the first finished turn after the line with that id, read
   from the thread. Turns the owner types are never taken for it.
 - **Order of fallbacks**: the window, then the same thread without a window,
   then a fresh thread, then (as today) the Claude reviewer. The time limit, a
-  stop by the owner and a changed copy end the run at once.
+  stop by the owner and a changed copy end the run at once. After a stop by the
+  owner Claude asks before another reviewer takes over.
+- **What is remembered after a fallback**: when only the window failed and still
+  has the thread open, the next consult goes on in that thread. A thread that
+  gave an error or no answer is replaced by the fresh one.
+- **Amp waiting without an answer** counts as a stop: Escape before Amp has
+  written a word leaves no mark in the thread (seen on 2027-01-01).
 
 Rejected:
 
@@ -106,7 +115,8 @@ Rejected:
 - When the owner stops the review in the window, or the time runs out, Amp is
   stopped and the run says so.
 - Without the setting nothing changes.
-  - The 303 checks of `tests/test-consult.sh` stay green unchanged.
+  - The 303 checks of `tests/test-consult.sh` stay green. Only its
+    `unset` line changes, to keep the caller's own settings out.
 - In Rex, a real review opens the window beside Claude Code without taking the
   keyboard, shows the work live, and a second one goes on in it.
   - By hand, on a throwaway repository.
@@ -119,7 +129,8 @@ old threads in the Amp account.
 ## Risks
 
 - **Typing at the same moment** as the script can garble its line. The id then
-  never shows up in the thread and the run goes on without the window.
+  never shows up in the thread and the run goes on without the window. A line
+  being typed gets 20 seconds first; after that the request is sent with it.
 - **Amp's interface is young.** The thread's shape, the "already open" rule and
   the window's look may change. Each surprise leads to a fallback.
 - **Code on disk:** kept copies stay under `~/.se/consult`, readable by the
@@ -131,13 +142,16 @@ old threads in the Amp account.
 ## TODO
 
 Wave 1: Re-reviews go on in the same conversation
-- [ ] 1. A kept folder per piece of work, refreshed in place and swept after a week → verify: new checks green, `tests/test-consult.sh` green unchanged
-- [ ] 2. The thread is remembered and continued, with a fresh one when it cannot be → verify: new checks green
+- [x] 1. A kept folder per piece of work, refreshed in place and swept after a week → verify: new checks green, `tests/test-consult.sh` green unchanged
+- [x] 2. The thread is remembered and continued, with a fresh one when it cannot be → verify: new checks green
 
 Wave 2: The review runs in Amp's own window
-- [ ] 3. The request goes through the window script and its answer comes back, with every fallback → verify: new checks green
-- [ ] 4. The window script for Rex, linked and switched on in the dotfiles → verify: `sh -n`, and the run by hand in step 6
+- [x] 3. The request goes through the window script and its answer comes back, with every fallback → verify: new checks green
+- [x] 4. The window script for Rex, linked and switched on in the dotfiles → verify: `sh -n`, and the run by hand in step 6
 
 Wave 3: Say what changed, and try it for real
-- [ ] 5. Skills, README, limits, changelog and the decision say what it does now → verify: the wording checks and the whole suite green
-- [ ] 6. Two real reviews in Rex on a throwaway repository, the second going on from the first → verify: the window shows both, and both answers reach `consult`
+- [x] 5. Skills, README, limits, changelog and the decision say what it does now → verify: the wording checks and the whole suite green
+- [x] 6. Two real reviews in Rex on a throwaway repository, the second going on from the first → verify: the window shows both, and both answers reach `consult`
+  - Also by hand: stopped with Escape, closed half way, with a line being
+    typed, and a second consult while the window was busy. The Escape run
+    showed that a stop can leave no mark, which changed step 3.
