@@ -633,7 +633,10 @@ because every terminal opens a window in its own way. It is called as
   waiting for input, anything else when it is not shown;
 - `stop <thread>`: interrupt Amp.
 
-`ask` and `stop` exit 0 when done. One for the Rex terminal is
+`ask` and `stop` exit 0 when done. Two consults can run at once, each in its own
+thread, so `ask` can come for a second thread while the first is at work. The
+process that calls `ask` lives until its consult has the answer, which tells a
+script whose window is still needed. One for the Rex terminal is
 [`claude/amp-window.sh`](https://github.com/UD-UD/dotfilesv2/blob/master/claude/amp-window.sh)
 in the author's dotfiles.
 

@@ -492,16 +492,15 @@ def remove(folder):
 
 # ---- where a consult works
 
-def digest(*parts):
-    return hashlib.sha256("\0".join(parts).encode("utf-8", "surrogateescape")).hexdigest()[:32]
-
-
 def same_work(args, repo, branch):
     """One name for all consults of the same work in the same Claude session, or None when this
     consult has no earlier or later one: a diagnosis, a plan without a name, no branch."""
     session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     work = {"review": branch if branch != "detached" else None, "plan": args.name}.get(args.kind)
-    return digest(session, repo.common, args.kind, work) if session and work else None
+    if not session or not work:
+        return None
+    parts = "\0".join((session, repo.common, args.kind, work))
+    return hashlib.sha256(parts.encode("utf-8", "surrogateescape")).hexdigest()[:32]
 
 
 class Place:
@@ -536,21 +535,13 @@ class Place:
             return
         os.makedirs(top, mode=0o700, exist_ok=True)
         os.chmod(top, 0o700)
-        if script:
-            session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
-            if self.lock(os.path.join(top, "window-" + digest(session))):
-                self.window = Window(script)
-            else:
-                note("the Amp window is busy with another consult, going on without it")
-        if not (work or self.window):
-            return
         path = os.path.join(top, work or secrets.token_hex(16))
         os.makedirs(path, mode=0o700, exist_ok=True)
         if self.lock(os.path.join(path, "lock")):
             self.path, self.work = path, work
+            self.window = Window(script) if script else None
         else:
             note("another consult of this work is running, so this one has its own thread")
-            self.window = None
 
     def lock(self, path):
         held = locked(path)
@@ -595,19 +586,18 @@ def sweep(top):
     consult works in or an Amp window stands in is left."""
     for name in os.listdir(top):
         path = os.path.join(top, name)
-        folder = os.path.isdir(path)
-        lock = os.path.join(path, "lock") if folder else path
+        lock = os.path.join(path, "lock")
         try:
             used = time.time() - os.stat(lock).st_mtime < KEPT_FOR
         except OSError:  # another consult is making it, or has just removed it
             continue
-        if used and (not folder or os.path.exists(os.path.join(path, "thread"))):
+        if used and os.path.exists(os.path.join(path, "thread")):
             continue
         held = [locked(lock)]
-        if folder and held[0]:
+        if held[0]:
             held.append(locked(os.path.join(path, SHOWN)))
         if all(held):
-            remove(path) if folder else os.unlink(path)
+            remove(path)
         for lock in filter(None, held):
             lock.close()
 
@@ -847,6 +837,8 @@ class Window:
                                                   the line
       look <thread>                               is it shown, and is Amp at work?
       stop <thread>                               interrupt what Amp is doing in it
+    Consults can run at once, each in a thread of its own; where their windows go is up to the
+    program, and the process that calls ask lives for as long as its consult needs the window.
     Exit 0 means done, and for look: shown and at work, or in doubt. Exit 3 from look: shown,
     but Amp is waiting for input. Anything else: not done, not shown."""
     def __init__(self, script):

@@ -43,7 +43,7 @@ Nothing is recorded in the knowledge base for these files (checked 2027-01-01).
 - C3.30 an error, an empty answer, a length limit, or amp waiting for input without an answer is noticed well before the time limit
 - C3.31 one failed look at the thread does not end the run, five in a row do
 - C3.32 a script that is missing, a folder or not executable is said in one line and the review goes on; a path that starts with ~ and one with spaces work
-- C3.33 two consults of one session at once: one has the window, the other goes on without it
+- C3.33 two consults of one session at once: each has a window of its own, and neither waits for the other
 - C3.34 amp in the window runs in the copy with the cleaned environment, and never finds a repository above the copy
 - C3.35 the folder counts as in use for as long as that amp runs
 - C3.36 the copy's path is taken out of the answer also when it is written from the home folder or as a file link

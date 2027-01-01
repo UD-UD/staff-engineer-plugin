@@ -135,7 +135,10 @@ old threads in the Amp account.
   the window's look may change. Each surprise leads to a fallback.
 - **Code on disk:** kept copies stay under `~/.se/consult`, readable by the
   owner only, until a week after their last use.
-- **One window per Claude pane:** a plan consult takes the review's place.
+- **More than one window:** two consults at once each get one, the second below
+  the first (the owner's wish on 2027-01-01, after seeing one window for two
+  reviews). A window nobody is using is taken for other work, so they do not
+  pile up.
 - **A named model** starts a fresh thread without the window, since a thread
   keeps the model it started with.
 

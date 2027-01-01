@@ -134,8 +134,9 @@ First draft, evolving fast. Honest edges:
 - What you type into Amp's window while it works joins that run and can change
   its answer. When you are in the middle of a line as a review starts, the
   request waits a while and is then sent together with it.
-- Amp has one window for each Claude session. Another consult at the same time
-  goes on without it, and a later one on another thread takes its place.
+- Where Amp's windows go is up to the window script. The one for Rex stacks a
+  second one below the first while that is in use, and otherwise puts another
+  thread in its place.
 - A window script reads Amp's screen to tell whether Amp is at work. When a new
   Amp looks different, the run goes on without the window.
 - A model you name gets a thread of its own, without the window and without

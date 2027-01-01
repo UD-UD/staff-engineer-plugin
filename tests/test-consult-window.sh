@@ -351,7 +351,6 @@ r_sweep() {
     case $d in bare*) ;; *) echo T-x >"$c/$d/thread" ;; esac
     case $d in old*) touch -t 202001010000 "$c/$d/lock" ;; esac
   done
-  : >"$c/window-old"; touch -t 202001010000 "$c/window-old"
   hold 15 "$c/old-used/lock" "$c/old-shown/shown" "$c/bare-shown/shown"
   echo $! >"$S/sweep/pids"
   waiting "$c/old-used/lock.held"; touch -t 202001010000 "$c/old-used/lock"
@@ -492,12 +491,13 @@ r_script() {
   w script 4 CLAUDE_CODE_SESSION_ID=three SE_CONSULT_WINDOW="$S/script/has space/window" review
   w script 5 CLAUDE_CODE_SESSION_ID=four HOME="$S/script" SE_CONSULT_WINDOW="~/window" review
 }
-r_busy() {
-  stub busy "" hold
-  w busy 1 $ONE "$(win busy)" review &
-  waiting "$S/busy/look.1"
-  w busy 2 $ONE "$(win busy)" review --head other
-  : >"$S/busy/go"
+r_both() { # two works of one session at the same time; the second has a stand-in of its own
+  stub both "" hold
+  w both 1 $ONE "$(win both)" review &
+  waiting "$S/both/look.1"
+  w both2 1 $ONE SE_HOME="$S/both/se" "$(win both2)" review --head other
+  code both 1 >"$S/both/meanwhile"
+  : >"$S/both/go"
   wait
 }
 r_run() {
@@ -528,7 +528,7 @@ batch r_lost r_notes r_model r_limit r_hang r_win r_oneoff "r_mode owner" "r_mod
 batch "r_mode cancelledtool" "r_mode error" "r_mode empty" "r_mode length" "r_mode idle" \
   "r_mode deaf" "r_mode late" "r_mode closed" "r_mode edit" r_nonew
 batch "r_refused refused refuse" "r_refused stuck stuckopen" "r_refused unheard deaf" "r_refused broken error" r_silent r_signal r_looks r_looks5 \
-  r_script r_busy r_run r_paths
+  r_script r_both r_run r_paths
 
 # ======== 1. the kept copy ===================================================
 
@@ -555,7 +555,6 @@ has "C1.6 and works in a temporary folder" "$(at twice cwd.2)" "$S/twice/tmp/con
 eq "C1.7 C1.8 swept: unused for a week, or without a thread. Left: used since, locked, or with a window in it" \
   "bare-shown new old-shown old-used" \
   "$(cd "$S/sweep/se/consult" && ls -d new old* bare* 2>/dev/null | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
-no_ "C1.7 an old window lock goes too" test -e "$S/sweep/se/consult/window-old"
 
 eq "C1.7 a consult with codex, with a named model or of a diagnosis sweeps as well" "0 0 0|" \
   "$(code sweepcodex 1) $(code sweepmodel 1) $(code sweepalone 1)|$(cat "$S"/sweep{codex,model,alone}/se/consult/old/thread 2>/dev/null)"
@@ -693,8 +692,9 @@ for r in 1 2 3; do
 done
 eq "C3.32 a path with a space" "0 WINDOW 1" "$(did script 4)"
 eq "C3.32 a path that starts with ~" "0 WINDOW 1" "$(did script 5)"
-eq "C3.33 two at once: one has the window" "0 HELD|0 UNSEEN 1" "$(did busy 1)|$(did busy 2)"
-has "C3.33 the other says so" "$(out busy 2)" "consult: the Amp window is busy with another consult, going on without it"
+eq "C3.33 two at once: each has a window" "0 HELD|0 WINDOW 1" "$(did both 1)|$(did both2 1)"
+eq "C3.33 and neither has anything to say about it" "$S/both/1.md|$S/both2/1.md" "$(out both 1)|$(out both2 1)"
+eq "C3.33 the second did not wait for the first" "" "$(at both meanwhile)"
 
 eq "C3.34 the command starts amp on the thread" \
   "0 WINDOW 1|threads continue $(ls "$S/run/threads") --visibility private --no-ide --no-notifications" \
