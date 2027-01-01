@@ -175,8 +175,10 @@ OpenAI. For a consult:
   reasoning and no sin findings.
 - Start it first, in the background, run in that repository:
   `"${CLAUDE_PLUGIN_ROOT}/scripts/consult" plan scratchpad/consult-plan-input.md`.
-  Pass `--model` only when the user names one; never name or look up which
-  model Amp used.
+  Add `--name <name>`, the `<name>` the plan's file has or will have
+  (`plan-draft-<name>.md`), the same one each time: in this session Amp then
+  goes on in the thread where it judged this plan before. Pass `--model` only
+  when the user names one; never name or look up which model Amp used.
 - Exit 0: the last line printed is the answer's path. Anything else, a time
   limit included, is `Consult failed: <reason>`, never "no findings", and the
   round goes on without it.

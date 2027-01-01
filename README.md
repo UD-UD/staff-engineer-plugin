@@ -601,7 +601,8 @@ Amp, or when an Amp run fails, the Claude `staff-reviewer` agent reviews. The
 sin check and the `peer` agent stay on Claude. `se consult` says whether Amp
 and Codex are ready.
 
-Amp works in a throwaway copy outside the repository. It holds the tracked
+Amp works in a throwaway copy outside the repository, or in one that is kept
+for a re-review or for Amp's window (both below). It holds the tracked
 files, and for uncommitted work or a diagnosis also untracked files that are
 not ignored; a plan or debugging note you consult on is added to it.
 Git-ignored files, `.se/`, `.amp/` and the case lists are left out. What Amp
@@ -609,7 +610,38 @@ reads goes to Amp's servers as a private thread and uses Amp credits. A plugin
 in the copy refuses edits and any command off a short read-only list. No model
 is chosen or reported unless you name one.
 
-Codex runs only when you ask for it by name, in the same kind of copy. Its
+**Re-reviews.** In the same Claude session, a second review of a branch goes on
+in the Amp thread of the first: Amp says what is fixed and then reviews the
+whole change again. A second opinion on the same plan does the same. Another
+branch, another plan or another session starts a new thread, and so does a
+diagnosis, every time. A thread that cannot be continued is replaced by a new
+one, said in one line. Claude still passes nothing of an earlier review on; Amp
+remembers only what was said in its own thread.
+
+**Amp's own window.** With `SE_CONSULT_WINDOW` set to the path of a small
+script, Amp works in its own window beside Claude Code: you watch the review
+live and can type your own thoughts into it, and Amp can read the copy there
+for as long as the window is open. When the window cannot be used, or is closed
+half way, the run goes on without it. When you stop Amp in it, the run stops.
+Without the setting Amp runs out of sight, as before. The script is yours,
+because every terminal opens a window in its own way. It is called as
+
+- `ask <thread> <folder> <line> <command...>`: show the thread, by running the
+  command in the folder unless it is shown already, type the line and press
+  Enter;
+- `look <thread>`: exit 0 when it is shown and Amp is at work, 3 when Amp is
+  waiting for input, anything else when it is not shown;
+- `stop <thread>`: interrupt Amp.
+
+`ask` and `stop` exit 0 when done. One for the Rex terminal is
+[`claude/amp-window.sh`](https://github.com/UD-UD/dotfilesv2/blob/master/claude/amp-window.sh)
+in the author's dotfiles.
+
+Kept copies are in `~/.se/consult`, readable by you only. One is deleted a week
+after its last consult, or as soon as no thread and no window needs it. That
+happens when the next consult starts.
+
+Codex runs only when you ask for it by name, in a throwaway copy. Its
 sandbox stops writes, not reads, so it can also read files outside the copy;
 what it reads goes to OpenAI. The settings go in `env` in your user or project
 settings:
@@ -673,7 +705,7 @@ staff-engineer-plugin/
 ├── PRINCIPLES-SUBAGENT.md   # digest injected into every delegated agent
 ├── scripts/se               # workflow CLI: status · env · baseline · teardown · debt · context · plans · deliverables · cases · decisions · handoff · pickup · consult · board
 ├── scripts/facts            # knowledge base CLI: about · list · add · confirm · close · reopen · guard · check · hook
-├── scripts/consult          # runs Amp or Codex in a throwaway copy: review · plan · diagnose
+├── scripts/consult          # runs Amp or Codex in a copy, Amp in its own window if you like: review · plan · diagnose
 ├── scripts/consult-read-only.js  # the plugin placed in Amp's copy: no edits, read-only commands
 ├── skills/                  # setup · worktree · grill · plan · check-sins · review · test · debug · commit · pr · status · board · handoff · retro
 ├── board/                   # the one local board page: server.py (standard-library Python) · index.html · app.js · style.css

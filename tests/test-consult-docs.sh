@@ -220,5 +220,31 @@ has "C7.7 se decisions lists the 2026-12-04 entry as current" "$current" "$kept_
 has "C7.7 se decisions lists the new entry" "$current" "$new_name"
 lacks "C7.7 se decisions no longer lists the replaced entry" "$current" "$old_name"
 
+# --- C5.14, C5.15, C5.16: Amp's window and the kept copies --------------------
+
+has "C5.14 the README says where copies are kept and who can read them" "$consult" \
+  'Kept copies are in `~/.se/consult`, readable by you only.'
+has "C5.14 and for how long" "$consult" \
+  "One is deleted a week after its last consult, or as soon as no thread and no window needs it."
+has "C5.14 without the setting nothing changes" "$consult" "Without the setting Amp runs out of sight, as before."
+for verb in '`ask <thread> <folder> <line> <command...>`' '`look <thread>`' '`stop <thread>`'; do
+  has "C5.14 the README describes $verb" "$consult" "$verb"
+done
+has "C5.14 and the exit codes of look" "$consult" \
+  "exit 0 when it is shown and Amp is at work, 3 when Amp is waiting for input, anything else when it is not shown"
+has "C5.15 the limits page says that a re-review is not a fresh look" "$page_text" "it is not a look with fresh eyes"
+has "C5.15 that copies stay on the disk" "$page_text" 'A kept copy of the code stays in `~/.se/consult` for a week after its last use'
+has "C5.15 that typing can change the answer" "$page_text" "joins that run and can change its answer"
+lacks "C5.15 and no longer that every copy is thrown away" "$page_text" "throwaway copy"
+window="$root/docs/decisions/2027-01-01-amp-works-in-the-owner-s-own-window.md"
+lines=$( [ -f "$window" ] && wc -l < "$window" | tr -d ' ')
+if [ -n "$lines" ] && [ "$lines" -le 40 ]; then
+  ok "C5.16 the window's entry is 40 lines or fewer ($lines)"
+else
+  notok "C5.16 the window's entry is 40 lines or fewer (${lines:-missing})"
+fi
+has "C5.16 it names the entry it changes" "$(flat < "$window")" "$new_name"
+has "C5.16 the decision log passes its own check" "$(cd "$root" && "$se" decisions check)" "Decision log ok."
+
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

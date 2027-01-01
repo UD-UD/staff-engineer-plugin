@@ -113,7 +113,7 @@ First draft, evolving fast. Honest edges:
   a backstop against a reviewer reading too much, not a wall: a line built
   to get round it can (`X=$(a; b) facts list`). A
   reviewer of se itself cannot run `facts` by hand; it runs the tests.
-- That hook does not reach Amp or Codex. They work in a throwaway copy that
+- That hook does not reach Amp or Codex. They work in a copy that
   leaves out `.se/`, `.amp/` and the case lists.
 - Amp's read-only plugin is a filter and not a wall. It refuses edits and any
   command it does not recognise, but the run still has your account and your
@@ -125,6 +125,21 @@ First draft, evolving fast. Honest edges:
   the run fails and Claude reviews instead.
 - Amp cannot run the tests or any of the project's code, so what it reports
   comes from reading.
+- A re-review goes on in the thread of the first one, so it is not a look with
+  fresh eyes, and the thread grows with every round. A new Claude session
+  starts a new one.
+- A kept copy of the code stays in `~/.se/consult` for a week after its last
+  use, and longer while an Amp window stands in it. The clean-up runs at the
+  start of a consult, so the last ones stay until there is another.
+- What you type into Amp's window while it works joins that run and can change
+  its answer. When you are in the middle of a line as a review starts, the
+  request waits a while and is then sent together with it.
+- Amp has one window for each Claude session. Another consult at the same time
+  goes on without it, and a later one on another thread takes its place.
+- A window script reads Amp's screen to tell whether Amp is at work. When a new
+  Amp looks different, the run goes on without the window.
+- A model you name gets a thread of its own, without the window and without
+  memory.
 - `se cases` never counts a file under `docs/` or in a build service's own
   folder (`.github/`, `.gitlab/`, `.circleci/`, `.buildkite/`). Otherwise it
   takes a test file to be one with `test` or `spec` in its path

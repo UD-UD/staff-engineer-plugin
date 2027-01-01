@@ -6,6 +6,24 @@ release first.
 
 ## [Unreleased]
 
+### Added
+
+- Amp can work in its own window beside Claude Code: set `SE_CONSULT_WINDOW` to
+  a script that shows it. You watch the review live, can type into it, and Amp
+  can read the code there afterwards. Without the setting, or when the window
+  cannot be used, Amp runs out of sight as before.
+- `consult plan --name <plan name>` says which plan is being judged.
+
+### Changed
+
+- A second review of a branch in the same Claude session goes on in the Amp
+  thread of the first, and so does a second opinion on the same plan. Amp says
+  what is fixed and then looks at the whole again. Another branch, plan or
+  session, and every diagnosis, starts a new thread.
+- For that the copy Amp works in is kept in `~/.se/consult`, until a week after
+  its last use. It was thrown away after each run before, and still is when
+  there is no session to go on in.
+
 ## [0.8.0] - 2026-12-31
 
 ### Added
