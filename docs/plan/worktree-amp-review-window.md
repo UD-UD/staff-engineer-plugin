@@ -142,7 +142,7 @@ old threads in the Amp account.
 ## TODO
 
 Wave 1: Re-reviews go on in the same conversation
-- [x] 1. A kept folder per piece of work, refreshed in place and swept after a week → verify: new checks green, `tests/test-consult.sh` green unchanged
+- [x] 1. A kept folder per piece of work, refreshed in place and swept after a week → verify: new checks green, `tests/test-consult.sh` green with only its `unset` line changed
 - [x] 2. The thread is remembered and continued, with a fresh one when it cannot be → verify: new checks green
 
 Wave 2: The review runs in Amp's own window
