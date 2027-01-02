@@ -165,8 +165,9 @@ has "C5.11 the user is told that they can watch and type" "$eyes" \
 has "C5.11 only when there is a window" "$eyes" 'When `SE_CONSULT_WINDOW` is set, Amp works in a window of its own'
 has "C5.11 a stop in the window is asked about, not followed by another reviewer" "$eyes" \
   "the user may have stopped it. Say so, and ask whether the **staff-reviewer** agent should review instead."
-# the two reasons the exception is about, as the runner words them
-for reason in "the run was stopped in the Amp window" "Amp stopped in its window without an answer"; do
+# the reasons the exception is about, as the runner words them
+for reason in "the run was stopped in the Amp window" "Amp stopped in its window without an answer" \
+  "Amp stopped in its window, waiting for a helper that ended without a report"; do
   has "C5.11 the runner says: $reason" "$(cat "$root/scripts/consult")" "\"$reason\""
 done
 has "C5.13 the last line is the path and the lines before it are passed on" "$eyes" \

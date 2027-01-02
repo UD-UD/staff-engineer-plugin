@@ -6,6 +6,13 @@ release first.
 
 ## [Unreleased]
 
+### Fixed
+
+- A consult in Amp's window no longer comes back with "waiting for the oracle".
+  Amp can send its oracle off to work in the background and end its turn; the
+  run now waits for the oracle's report and takes the answer after it. When no
+  report comes, the run fails and says so.
+
 ## [0.9.0] - 2027-01-01
 
 ### Added

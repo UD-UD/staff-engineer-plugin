@@ -805,19 +805,57 @@ def attach(work, thread, amp, *roots):
     os.execve(amp, ["amp", "threads", "continue", thread] + AMP, env)
 
 
+def blocks(message, kind):
+    return [b for b in message.get("content") or [] if isinstance(b, dict) and b.get("type") == kind]
+
+
+def texts(message):
+    return [str(b.get("text", "")) for b in blocks(message, "text")]
+
+
+class Helpers:
+    """The helpers (the oracle is one) that Amp sent off to work in the background and that have
+    not reported back. Amp may end its turn meanwhile; the report begins the next one."""
+    def __init__(self):
+        self.out = {}     # helper: its status, which Amp keeps up to date in the thread
+        self.called = {}  # tool call: what it asked for
+
+    def follow(self, message):
+        for block in blocks(message, "tool_use"):
+            self.called[block.get("id")] = block.get("input") or {}
+        for block in blocks(message, "tool_result"):
+            run, call = block.get("run") or {}, self.called.get(block.get("toolUseID")) or {}
+            result = run.get("result")
+            if call.get("mode") == "async":
+                if isinstance(result, dict) and "id" in result:
+                    self.out[result["id"]] = result.get("status")
+            elif run.get("status") == "done":  # Amp asked it again and waited for the answer
+                self.out.pop(call.get("id"), None)
+        if message.get("role") == "user":
+            # the report has a line of its own for this: the owner may well name a helper too
+            lines = {line.strip() for text in texts(message) for line in text.splitlines()}
+            for helper in [h for h in self.out if "ID: %s" % h in lines]:
+                del self.out[helper]
+
+    def at_work(self):
+        return "running" in self.out.values()
+
+
 def answer_to(messages, mark):
-    """(whether the request with `mark` is in the thread, the answer to it or None). The answer
-    ends the first turn after the request: what the owner types in the middle of a turn joins
-    it, and what they ask later gets a turn of its own."""
-    def texts(message):
-        return [str(b.get("text", "")) for b in message.get("content") or []
-                if isinstance(b, dict) and b.get("type") == "text"]
+    """(whether the request with `mark` is in the thread, the answer to it or None, what it waits
+    for). The answer ends the first turn after the request that no helper is missing from: what
+    the owner types in the middle of a turn joins it, and what they ask after the answer gets a
+    turn of its own. It can wait for a "helper" that is at work, or, when Amp has ended its turn
+    and no helper is at work any more, for the "report" of one; else this is None."""
     asked = [n for n, m in enumerate(messages)
              if m.get("role") == "user" and any(mark in t for t in texts(m))]
     if not asked:
-        return False, None
+        return False, None, None
     later = messages[asked[-1] + 1:]
+    helpers, ended = Helpers(), False  # ended: Amp's turn, with nothing after it
     for message in later:
+        helpers.follow(message)
+        ended = False
         state = message.get("state") or {}
         if message.get("role") != "assistant":
             continue
@@ -826,15 +864,18 @@ def answer_to(messages, mark):
         if state.get("type") == "error":
             raise Broken("Amp reported an error")
         if state.get("type") == "complete" and state.get("stopReason") != "tool_use":
+            if helpers.out:
+                ended = True
+                continue
             text = "".join(texts(message))
             if state.get("stopReason") != "end_turn" or not text.strip():
                 raise Broken("Amp gave no final answer")
-            return True, text
+            return True, text, None
     # a turn stopped while a tool ran ends with that tool's result
     if later and any(isinstance(b, dict) and (b.get("run") or {}).get("status") == "cancelled"
                      for b in later[-1].get("content") or []):
         raise Stop("the run was stopped in the Amp window")
-    return True, None
+    return True, None, "helper" if helpers.at_work() else "report" if ended else None
 
 
 class Window:
@@ -888,25 +929,32 @@ class Window:
 
     def wait(self, copy, env, thread, mark, until):
         typed = time.monotonic()
-        busy, pause, unread = None, 0.5, 0  # busy: when Amp was last seen at the request
+        # busy: when Amp was last seen at the request, or what it waits for last changed
+        busy, before, pause, unread = None, None, 0.5, 0
         while True:
             # before the thread is read: a window closed right after the answer still counts
             shown = self.call("look", thread)
             messages = self.read(copy, env, thread, until)
             unread = unread + 1 if messages is None else 0
-            landed, text = answer_to(messages or [], mark)
+            landed, text, missing = answer_to(messages or [], mark)
             if text is not None:
                 return text
             now = time.monotonic()
-            if landed and (busy is None or shown != 3):
-                busy = now
+            if landed:
+                if (busy is None or missing != before or missing == "helper"
+                        or shown != 3 and missing != "report"):
+                    busy = now
+                before = missing
             if shown not in (0, 3):
                 raise Blocked("it was closed")
             if unread > 4:
                 raise Blocked("its thread could not be read")
             if messages is not None and not landed and now - typed > LANDING:
                 raise Blocked("the request did not arrive in it")
-            if landed and now - busy > IDLE:
+            if missing == "report" and now - busy > LANDING:
+                self.stop(thread)
+                raise Stop("Amp stopped in its window, waiting for a helper that ended without a report")
+            if landed and missing != "report" and now - busy > IDLE:
                 # the owner stopped it before it wrote a word, which leaves no mark in the
                 # thread, or Amp gave up and says why in its window: not to be run again unseen
                 raise Stop("Amp stopped in its window without an answer")
