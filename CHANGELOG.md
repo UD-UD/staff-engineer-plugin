@@ -6,6 +6,8 @@ release first.
 
 ## [Unreleased]
 
+## [0.9.1] - 2027-01-02
+
 ### Fixed
 
 - A consult in Amp's window no longer comes back with "waiting for the oracle".
