@@ -4,7 +4,7 @@
 
 <br><br>
 
-![version](https://img.shields.io/badge/version-0.9.0-1D6FA5)
+![version](https://img.shields.io/badge/version-0.9.1-1D6FA5)
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-plugin-1C2733)
 ![skills](https://img.shields.io/badge/skills-14-8CC8F0)
 ![agents](https://img.shields.io/badge/agents-5-A78BD4)
@@ -623,6 +623,9 @@ script, Amp works in its own window beside Claude Code: you watch the review
 live and can type your own thoughts into it, and Amp can read the copy there
 for as long as the window is open. When the window cannot be used, or is closed
 half way, the run goes on without it. When you stop Amp in it, the run stops.
+When Amp ends its turn while the oracle still works in the background, the run
+waits for the oracle's report and takes the answer that follows it. When the
+oracle ends and no report comes, the run fails and says so.
 Without the setting Amp runs out of sight, as before. The script is yours,
 because every terminal opens a window in its own way. It is called as
 

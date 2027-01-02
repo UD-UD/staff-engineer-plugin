@@ -72,6 +72,9 @@ has "C6.2 no session reasoning and no sin findings" "$p" \
 has "C6.2 the model is passed only when the user names one" "$p" 'Pass `--model` only when the user names one'
 has "C6.2 the model is never named or looked up" "$p" "never name or look up which model Amp used"
 
+has "C6.2 Claude Code's own line below the path is not taken for it" "$p" \
+  "the last line printed is the answer's path. Claude Code adds \`[exited with code 0]\` below it in the output file of a background run"
+
 # --- C6.3 -------------------------------------------------------------------
 
 has "C6.3 the offer depends on the plugin's own se consult exiting 0" "$d" \
@@ -85,6 +88,9 @@ has "C6.3 ruled-out causes only, no current theory" "$d" "No current theory goes
 has "C6.3 the runner takes the redacted input" "$d" \
   '`"${CLAUDE_PLUGIN_ROOT}/scripts/consult" diagnose scratchpad/consult-debug-input.md`'
 has "C6.3 the answer is a new hypothesis to test" "$d" "becomes a new hypothesis on the step-3 list"
+
+has "C6.3 Claude Code's own line below the path is not taken for it" "$d" \
+  "read the answer at the path on the last line printed, above the \`[exited with code 0]\` that Claude Code adds to the output file of a background run"
 
 # --- C6.4 -------------------------------------------------------------------
 

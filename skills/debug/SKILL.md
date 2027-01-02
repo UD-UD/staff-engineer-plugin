@@ -127,8 +127,10 @@ If the user accepts, or names Codex:
   data. No current theory goes over, only what was ruled out.
 - Write it once to `scratchpad/consult-debug-input.md`, then run
   `"${CLAUDE_PLUGIN_ROOT}/scripts/consult" diagnose scratchpad/consult-debug-input.md`.
-- Exit 0: read the answer at the path on the last line printed. Otherwise say
-  `Consult failed: <reason>` and fall back to step 3.
+- Exit 0: read the answer at the path on the last line printed, above the
+  `[exited with code 0]` that Claude Code adds to the output file of a
+  background run. Otherwise say `Consult failed: <reason>` and fall back to
+  step 3.
 - It diagnoses only. Its answer becomes a new hypothesis on the step-3 list
   with a falsifiable prediction, tested here like any other. The fix still
   lands via step 5 with a regression test. When both ran, points keep their own

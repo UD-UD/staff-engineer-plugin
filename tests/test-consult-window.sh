@@ -101,6 +101,23 @@ def said(text, state="complete", reason="end_turn"):
     return {"role": "assistant", "state": {"type": state, "stopReason": reason} if reason else {"type": state},
             "content": [{"type": "thinking", "thinking": "zorblax-9 thinks"}, {"type": "text", "text": text}]}
 
+def sent_off(helper, call="c1", status="running"):
+    """Amp starts a helper (the oracle) that works on by itself."""
+    return [{"role": "assistant", "state": {"type": "complete", "stopReason": "tool_use"},
+             "content": [{"type": "tool_use", "id": call, "name": "Task", "input": {"mode": "async"}}]},
+            {"role": "user", "content": [{"type": "tool_result", "toolUseID": call, "run": {
+                "status": "done", "result": {"id": helper, "status": status, "message": "in the background"}}}]}]
+
+def reported(helper):
+    return user("A background subagent you started has ended. This message comes from Amp.\nID: %s\nStatus: completed" % helper)
+
+def fetched(helper, result="its findings"):
+    """Amp asks the helper again and waits for it."""
+    return [{"role": "assistant", "state": {"type": "complete", "stopReason": "tool_use"},
+             "content": [{"type": "tool_use", "id": "c9", "name": "Task", "input": {"id": helper, "mode": "wait"}}]},
+            {"role": "user", "content": [{"type": "tool_result", "toolUseID": "c9",
+                                          "run": {"status": "done", "result": result}}]}]
+
 def look_at_copy(folder):
     """What the engine sees: the files without .git, and the code."""
     seen = []
@@ -194,11 +211,30 @@ elif verb == "look":
             write("landed", "")
             add(thread, user(read("line.1")))
         sys.exit(3)
+    # the window looks idle meanwhile. helper: the oracle needs longer than IDLE; helperlate: it is
+    # done, and its report needs longer than IDLE but not than LANDING
+    if mode in ("helper", "helperlate"):
+        if not there("first"):
+            write("first", str(time.time()))
+        if time.time() - float(read("first")) > {"helper": 2.5, "helperlate": 1.5}[mode] and not there("went"):
+            write("went", "")
+            add(thread, reported("T-oracle"), said("THE WHOLE ANSWER"))
+        sys.exit(3)
+    if mode == "helperslow":  # as helperlate, and Amp begins its answer only after the report is seen
+        if not there("first"):
+            write("first", str(time.time()))
+        if there("reported") and not there("went"):
+            write("went", "")
+            add(thread, said("THE WHOLE ANSWER"))
+        elif time.time() - float(read("first")) > 1.5 and not there("reported"):
+            write("reported", "")
+            add(thread, reported("T-oracle"))
+        sys.exit(3)
     if mode == "edit" and not there("went"):
         write("went", "")
         open(os.path.join(read("folder"), "src/a.py"), "a").write("changed\n")
         add(thread, said("EDITED"))
-    sys.exit({"closed": 1, "idle": 3}.get(mode, 0))
+    sys.exit({"closed": 1, "idle": 3, "helpergone": 3}.get(mode, 0))
 elif verb == "ask":
     folder, line, command = args[2], args[3], args[4:]
     n = count("asked")
@@ -231,6 +267,22 @@ elif verb == "ask":
         add(thread, said("reading", reason="tool_use"), result("a file that says: " + line),
             user("my own reasoning"), said("between", reason="tool_use"), result("x"),
             said("THE ANSWER"), user("and another thing?"), said("LATER TURN"))
+    elif mode in ("helper", "helperhangs"):
+        add(thread, *sent_off("T-oracle"), said("WAITING FOR THE ORACLE"))
+        if mode == "helper":
+            add(thread, user("how is it going?"), said("STILL WAITING"),
+                user("is T-oracle done yet?"), said("WAITING ON"))
+    elif mode in ("helpergone", "helperbusy", "helperlate", "helperslow"):  # it ended, and its report is not there
+        add(thread, *sent_off("T-oracle", status="completed"), said("WAITING FOR THE ORACLE"))
+    elif mode == "helpers":  # two: one reports in the middle of the turn, one after it
+        add(thread, *sent_off("T-one"), *sent_off("T-two", "c2"), reported("T-two"),
+            said("ONE IS STILL OUT"), reported("T-one"), said("BOTH ARE IN"), user("thanks"), said("LATER TURN"))
+    elif mode == "fetched":
+        add(thread, *sent_off("T-oracle"), *fetched("T-oracle"), said("WITH ITS FINDINGS"))
+    elif mode == "records":  # what Amp waited for comes as a record, like the start of a helper does
+        ended = {"id": "T-oracle", "status": "completed", "message": "its findings"}
+        add(thread, *sent_off("T-oracle"), *fetched("T-oracle", ended),
+            *fetched(None, dict(ended, id="T-other")), said("WITH BOTH RECORDS"))
     elif mode == "paths":
         home = os.environ["HOME"]
         add(thread, said("see %s/src/a.py:1, ~%s/src/b.py:2 and [c](file://%s/src/c.py)"
@@ -481,6 +533,8 @@ r_refused() { # the thread is known, the window is not to be had
   cp "$(folder "$1")/thread" "$S/$1/thread2"
 }
 r_nonew() { stub nonew nonew; w nonew 1 $ONE "$(win nonew)" review; }
+r_helperbusy() { stub helperbusy "" helperbusy; w helperbusy 1 $ONE "$(win helperbusy)" SE_CONSULT_WAIT=12 review; }
+r_helperhangs() { stub helperhangs "" helperhangs; w helperhangs 1 $ONE "$(win helperhangs)" SE_CONSULT_WAIT=3 review; }
 r_silent() { stub silent "" silent; w silent 1 $ONE "$(win silent)" SE_CONSULT_WAIT=2 review; }
 r_signal() {
   stub signal "" silent
@@ -541,6 +595,8 @@ batch "r_mode cancelledtool" "r_mode error" "r_mode empty" "r_mode length" "r_mo
   "r_mode deaf" "r_mode late" "r_mode closed" "r_mode edit" r_nonew
 batch "r_refused refused refuse" "r_refused stuck stuckopen" "r_refused unheard deaf" "r_refused broken error" r_silent r_signal r_looks r_looks5 \
   r_script r_both r_run r_paths
+batch "r_mode helper" "r_mode helpers" "r_mode fetched" "r_mode records" "r_mode helpergone" "r_mode helperlate" \
+  "r_mode helperslow" r_helperbusy r_helperhangs
 
 # ======== 1. the kept copy ===================================================
 
@@ -694,6 +750,22 @@ eq "C3.28 C3.30 amp waiting for input without an answer: perhaps stopped by the 
   "$(did idle 1)|$(err idle 1)|$(began idle) $(went_on idle)"
 eq "C3.30 a request that lands late is waited for, whatever the window says meanwhile" "0 LATE|$S/late/1.md" \
   "$(did late 1)|$(out late 1)"
+eq "C3.38 a turn that ends while the oracle still works is not the answer, nor is one the owner asks for meanwhile" \
+  "0 THE WHOLE ANSWER|$S/helper/1.md" "$(did helper 1)|$(out helper 1)"
+eq "C3.38 with two helpers the answer comes after both, and no later turn is taken for it" "0 BOTH ARE IN" "$(did helpers 1)"
+eq "C3.38 one that Amp itself waited for does not report again" "0 WITH ITS FINDINGS" "$(did fetched 1)"
+eq "C3.38 one whose findings came as a record is not waited for, nor is one that never went to the background" \
+  "0 WITH BOTH RECORDS" "$(did records 1)"
+eq "C3.38 a report that comes a little after its helper ended is waited for" "0 THE WHOLE ANSWER" "$(did helperlate 1)"
+eq "C3.38 and after such a report Amp gets its time to begin the answer" "0 THE WHOLE ANSWER" "$(did helperslow 1)"
+eq "C3.38 one that never comes back ends the run at the time limit, and amp is stopped" \
+  "1 |consult: failed: Amp did not finish within 3 seconds|1" \
+  "$(did helperhangs 1)|$(err helperhangs 1)|$(at helperhangs stopped | grep -c '^T-')"
+for case in helpergone helperbusy; do # the window looks idle, and at work
+  eq "C3.38 one that ended without a report: no half answer, the reason is said, amp is stopped, nothing else is started ($case)" \
+    "1 |consult: failed: Amp stopped in its window, waiting for a helper that ended without a report|1|0 0" \
+    "$(did $case 1)|$(err $case 1)|$(at $case stopped | grep -c '^T-')|$(began $case) $(went_on $case)"
+done
 eq "C3.30 no line or answer repeats the model's name" "" \
   "$(cat "$S"/*/*.out "$S"/*/*.err "$S"/*/*.md 2>/dev/null | grep zorblax)"
 eq "C3.31 three bad looks do not end the run" "0 WINDOW 1|$S/looks1/1.md" "$(did looks1 1)|$(out looks1 1)"

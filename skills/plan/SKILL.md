@@ -179,9 +179,10 @@ OpenAI. For a consult:
   (`plan-draft-<name>.md`), the same one each time: in this session Amp then
   goes on in the thread where it judged this plan before. Pass `--model` only
   when the user names one; never name or look up which model Amp used.
-- Exit 0: the last line printed is the answer's path. Anything else, a time
-  limit included, is `Consult failed: <reason>`, never "no findings", and the
-  round goes on without it.
+- Exit 0: the last line printed is the answer's path. Claude Code adds
+  `[exited with code 0]` below it in the output file of a background run.
+  Anything else, a time limit included, is `Consult failed: <reason>`, never
+  "no findings", and the round goes on without it.
 - With the sin check too, pass the answer's path to check-sins. With a consult
   only, check its points, present them tagged `[amp]` or `[codex]`, each
   keeping its own when both ran, and run the same act / accept / reject round
