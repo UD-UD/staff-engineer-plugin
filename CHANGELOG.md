@@ -12,6 +12,9 @@ release first.
   Amp can send its oracle off to work in the background and end its turn; the
   run now waits for the oracle's report and takes the answer after it. When no
   report comes, the run fails and says so.
+- The skills say that Claude Code adds `[exited with code 0]` below the
+  answer's path in the output file of a background run, so that it is not taken
+  for the path.
 
 ## [0.9.0] - 2027-01-01
 

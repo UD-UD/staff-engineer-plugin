@@ -172,6 +172,8 @@ for reason in "the run was stopped in the Amp window" "Amp stopped in its window
 done
 has "C5.13 the last line is the path and the lines before it are passed on" "$eyes" \
   'the last line printed is the answer file; pass on any line before it that starts with `consult:`'
+has "C5.13 Claude Code's own line below the path is not taken for it" "$eyes" \
+  'Claude Code adds `[exited with code 0]` below the path in the output file of a background run'
 
 printf 'RESULT pass=%d fail=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
